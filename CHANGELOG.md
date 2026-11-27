@@ -8,6 +8,7 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 ## [Unreleased]
 
 ### Fixed
+- Validate the Bluetooth wake address during setup and reconfiguration.
 - Keep the submitted settings when setup or reconfiguration fails to connect.
 
 ## [1.7.0] - 2026-07-29

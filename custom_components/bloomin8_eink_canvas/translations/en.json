@@ -92,6 +92,7 @@
         "error": {
             "cannot_connect": "Failed to connect to device",
             "invalid_auth": "Invalid authentication",
+            "invalid_mac_address": "Enter a Bluetooth MAC address, for example AA:BB:CC:DD:EE:FF.",
             "unknown": "Unexpected error occurred"
         },
         "abort": {

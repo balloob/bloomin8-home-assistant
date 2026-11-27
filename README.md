@@ -59,7 +59,7 @@ The manual way (if you like living on the edge): -->
       This is intentionally strict because `_http._tcp` is very generic.
     - **Manual**: Enter the Canvas IP address you noted down earlier.
 
-    Tip: If the Canvas shows up in Home Assistant as a **Bluetooth discovered** device, you can click **Configure** from the discovered card. The flow will prefill the Bluetooth MAC address for BLE wake.
+    Tip: If the Canvas shows up in Home Assistant as a **Bluetooth discovered** device, you can click **Configure** from the discovered card. The flow will prefill the Bluetooth MAC address for BLE wake. To enter it manually, use 12 hex digits, optionally separated into pairs by colons or hyphens.
 
 4.  Give it a name. Something fun, like `Living Room Portal` or `The Void`. If the connection fails, correct the fields you need and submit the form again.
 
