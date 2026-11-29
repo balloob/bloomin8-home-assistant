@@ -65,6 +65,7 @@ async def async_setup_entry(
         EinkSleepDurationSelect(hass, config_entry, host, name),
         EinkMaxIdleSelect(hass, config_entry, host, name),
         EinkWakeSensitivitySelect(hass, config_entry, host, name),
+        EinkRippleSelect(hass, config_entry, host, name),
     ]
 
     async_add_entities(selects)
@@ -234,3 +235,43 @@ class EinkWakeSensitivitySelect(EinkBaseSelect):
             return
 
         await self._async_set_setting("idx_wake_sens", WAKE_SENSITIVITY_OPTIONS[option])
+
+
+RIPPLE_OFF = "Off"
+
+
+class EinkRippleSelect(EinkBaseSelect):
+    """Select the refresh effect (ripple) the frame plays when the picture changes."""
+
+    def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry, host: str, device_name: str) -> None:
+        """Initialize the select input."""
+        super().__init__(hass, config_entry, host, device_name)
+        self._attr_name = "Ripple Effect"
+        self._attr_unique_id = f"eink_display_{self._frame_id}_ripple"
+        self._attr_icon = "mdi:animation-play"
+
+    @property
+    def available(self) -> bool:
+        """Available once the frame has reported its effect, even while it sleeps."""
+        return self.coordinator.data is not None and "ripple" in self.coordinator.data
+
+    @property
+    def options(self) -> list[str]:
+        names = list(self.coordinator.ripples or [])
+        active = (self.coordinator.data or {}).get("ripple")
+        if active and active not in names:
+            names.append(active)
+        return [RIPPLE_OFF, *names]
+
+    @property
+    def current_option(self) -> str | None:
+        if not self.available:
+            return None
+        return self.coordinator.data["ripple"] or RIPPLE_OFF
+
+    async def async_select_option(self, option: str) -> None:
+        """Make an installed effect active, or turn effects off."""
+        name = None if option == RIPPLE_OFF else option
+        if not await self._config_entry.runtime_data.api_client.set_current_ripple(name):
+            raise HomeAssistantError(f"Could not select the {option} effect")
+        self.coordinator.async_set_updated_data({**(self.coordinator.data or {}), "ripple": name})

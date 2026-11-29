@@ -41,6 +41,9 @@ from .const import (
     ENDPOINT_GALLERY,
     ENDPOINT_PLAYLIST,
     ENDPOINT_PLAYLIST_LIST,
+    ENDPOINT_RIPPLE,
+    ENDPOINT_RIPPLE_CURRENT,
+    ENDPOINT_RIPPLE_LIST,
     ENDPOINT_STATUS,
 )
 
@@ -1679,3 +1682,79 @@ class EinkCanvasApiClient:
         except Exception as err:
             _LOGGER.error("Error in delete_playlist: %s", err)
             return False
+
+    async def get_ripples(self, *, wake: bool = True, timeout: int = 10) -> dict[str, Any] | None:
+        """List refresh effects via GET /ripple/list: {"current", "max", "items": [{"name", ...}]}."""
+        try:
+            if wake:
+                await self.async_ensure_awake()
+            async with async_timeout.timeout(timeout):
+                async with self._session.get(f"http://{self._host}{ENDPOINT_RIPPLE_LIST}") as response:
+                    if response.status != 200:
+                        _LOGGER.error("Listing effects failed: %s - %s", response.status, await response.text())
+                        return None
+                    state = await response.json(content_type=None)
+        except Exception as err:
+            _LOGGER.error("Error listing effects: %s", err)
+            return None
+        if (
+            isinstance(state, dict)
+            and isinstance(items := state.get("items"), list)
+            and all(isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"] for item in items)
+            and (state.get("current") is None or isinstance(state["current"], str))
+        ):
+            return state
+        _LOGGER.error("Invalid effect list from frame")
+        return None
+
+    async def upload_ripple(self, name: str, data: bytes, *, timeout: int = 120) -> None:
+        """Install an effect via PUT /ripple, gzip-compressed like the app or raw like the default install."""
+        form = aiohttp.FormData()
+        params = {"name": name}
+        if data[:2] == b"\x1f\x8b":
+            params["encoding"] = "gzip"
+            form.add_field("ripple", data, filename=f"{name}.bin.gz", content_type="application/octet-stream")
+        else:
+            form.add_field("file", data, filename=f"{name}.bin", content_type="application/octet-stream")
+        try:
+            await self.async_ensure_awake()
+            async with async_timeout.timeout(timeout):
+                async with self._session.put(
+                    f"http://{self._host}{ENDPOINT_RIPPLE}", params=params, data=form
+                ) as response:
+                    if response.status == 200:
+                        return
+                    reason = (await response.text()).strip()[:200]
+                    raise HomeAssistantError(f"The frame rejected the effect ({response.status}): {reason}")
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise HomeAssistantError(f"Could not send the effect to the frame: {err}") from err
+
+    async def set_current_ripple(self, name: str | None, *, timeout: int = 10) -> bool:
+        """Choose the active effect via PUT /ripple/current. None turns effects off."""
+        try:
+            await self.async_ensure_awake()
+            async with async_timeout.timeout(timeout):
+                async with self._session.put(
+                    f"http://{self._host}{ENDPOINT_RIPPLE_CURRENT}", json={"name": name}
+                ) as response:
+                    if response.status == 200:
+                        return True
+                    _LOGGER.error("Selecting effect %s failed: %s - %s", name, response.status, await response.text())
+        except Exception as err:
+            _LOGGER.error("Error selecting effect %s: %s", name, err)
+        return False
+
+    async def delete_ripple(self, name: str, *, timeout: int = 10) -> bool:
+        """Remove an effect via DELETE /ripple. Deleting the active one leaves none active."""
+        try:
+            await self.async_ensure_awake()
+            async with async_timeout.timeout(timeout):
+                async with self._session.delete(
+                    f"http://{self._host}{ENDPOINT_RIPPLE}", params={"name": name}
+                ) as response:
+                    if response.status == 200:
+                        return True
+                    _LOGGER.error("Deleting effect %s failed: %s - %s", name, response.status, await response.text())
+        except Exception as err:
+            _LOGGER.error("Error deleting effect %s: %s", name, err)
+        return False

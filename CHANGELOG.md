@@ -7,6 +7,10 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 
 ## [Unreleased]
 
+### Ripple effects
+- Choose the active refresh effect, or turn effects off, with the **Ripple Effect** select. Home Assistant reads the installed effects only while the frame is awake and keeps the list for while it sleeps.
+- Install an effect file from a URL or a Home Assistant file path with **Upload ripple effect**, and remove one with **Delete ripple effect**.
+
 ### Diagnostics
 - Download current frame and library diagnostics with the frame’s log text in the same JSON file.
 

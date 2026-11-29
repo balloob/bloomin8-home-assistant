@@ -204,3 +204,70 @@ delete_image:
       selector:
         text:
           type: text
+
+upload_ripple:
+  name: Upload ripple effect
+  description: >
+    Install a refresh effect (ripple) file on the frame. The frame plays the active effect when
+    the picture changes and holds a limited number of effects (10 on current firmware).
+    Use a file made for this frame's screen size: a .gz file as the BLOOMIN8 app sends it,
+    or the uncompressed .bin.
+  target:
+    entity:
+      domain: media_player
+      integration: bloomin8_eink_canvas
+  fields:
+    url:
+      name: File URL
+      description: >
+        Web address of the effect file. A path like /local/ripples/My_Ripple.gz reads it from
+        Home Assistant's www folder.
+      example: "/local/ripples/My_Ripple.gz"
+      selector:
+        text:
+          type: text
+    file_path:
+      name: File path
+      description: >
+        Path of the effect file on the Home Assistant host, in a folder listed in
+        allowlist_external_dirs. Use this instead of a URL.
+      example: "/media/ripples/My_Ripple.gz"
+      selector:
+        text:
+          type: text
+    name:
+      name: Effect name (optional)
+      description: >
+        Name to install it under: 1 to 32 letters, digits, "_" or "-". Defaults to the file name
+        without .gz or .bin. An effect with the same name is replaced.
+      required: false
+      example: "My_Ripple"
+      selector:
+        text:
+          type: text
+    activate:
+      name: Make active
+      description: Play this effect from the next picture change.
+      required: false
+      default: false
+      selector:
+        boolean: {}
+
+delete_ripple:
+  name: Delete ripple effect
+  description: >
+    Remove a refresh effect (ripple) from the frame. If it is the active effect, the frame plays
+    no effect until another one is chosen.
+  target:
+    entity:
+      domain: media_player
+      integration: bloomin8_eink_canvas
+  fields:
+    name:
+      name: Effect name
+      description: Name of the installed effect, as shown in the Ripple Effect select.
+      required: true
+      example: "My_Ripple"
+      selector:
+        text:
+          type: text

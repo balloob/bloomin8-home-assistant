@@ -43,6 +43,7 @@ See the [firmware requests](docs/firmware-requests.md) for proposed changes to t
 | Downloadable diagnostics | Get the frame logs, photo and playlist counts, per-playlist timing, and the active playlist and photo in one Home Assistant diagnostics report. |
 | Device information | Find firmware and hardware details on the device page, free storage in MB under Diagnostics, and the current image in the media player’s title. |
 | Automation controls | Use the frame’s buttons for device commands, select entities for sleep and wake settings, and the media player’s **Next** action during local playlist or gallery playback. See the [changelog](CHANGELOG.md) for replacements for removed actions and sensors. |
+| Ripple effects | Choose the refresh effect the frame plays when the picture changes, or turn it off, with the **Ripple Effect** select. Install and remove effect files with the ripple actions below. Home Assistant reads the effect list only while the frame is awake and keeps it for while it sleeps. |
 
 The fork also includes the light and dark integration icons contributed by Frenck in [upstream PR #28][pr28].
 
@@ -66,6 +67,13 @@ Playing a photo from Home Assistant Media uploads it and requests display in the
   * `bloomin8_eink_canvas.upload_images_multi`: Upload several photos in one request. Home Assistant caches the gallery entries confirmed by the frame and builds thumbnails from the submitted images.
   * `bloomin8_eink_canvas.upload_dithered_image_data`: Show raw image data prepared for the frame. [BLOOMIN8 file format reference](https://bloomin8.readme.io/reference/post_image-dataupload).
   * `bloomin8_eink_canvas.delete_image`: Delete a specific image from a gallery.
+
+## Ripple effect actions
+
+A ripple effect file holds one start step per screen pixel, so a file only fits the screen size it was made for. The frame accepts the `.gz` file the BLOOMIN8 app sends or the uncompressed `.bin`, and holds up to 10 effects.
+
+  * `bloomin8_eink_canvas.upload_ripple`: Install an effect from a URL, such as `/local/ripples/My_Ripple.gz` for a file in Home Assistant’s `www` folder, or from a file path in a folder listed in `allowlist_external_dirs`. The name defaults to the file name. Turn on **Make active** to play it from the next picture change. Home Assistant refuses a file with fewer bytes than the frame has pixels, and a new name when the frame is full.
+  * `bloomin8_eink_canvas.delete_ripple`: Remove an effect by name. Removing the active effect leaves none active.
 
 ## Troubleshooting (When Things Go Wrong)
 

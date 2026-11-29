@@ -10,11 +10,13 @@ import logging
 import re
 import unicodedata
 from urllib.parse import urlparse
+import zlib
 import voluptuous as vol
 from datetime import datetime
 from typing import Any, Callable, TypeAlias
 
 from PIL import Image, ImageOps
+import aiohttp
 import async_timeout
 
 from homeassistant.components import media_source
@@ -51,6 +53,7 @@ from .const import (
     FILL_MODE_CONTAIN,
     ATTR_DEVICE_ID,
     ATTR_ENTITY_ID,
+    RIPPLE_NAME,
     SERVICE_NAMES,
 )
 
@@ -424,6 +427,36 @@ def _looks_like_url(text: str) -> bool:
     """Check if text looks like a URL."""
     t = (text or "").strip()
     return t.startswith("http://") or t.startswith("https://")
+
+
+_MAX_RIPPLE_BYTES = 16 * 1024 * 1024
+
+
+def _ripple_name_from_source(source: str) -> str:
+    """Name an effect after its file, without .gz or .bin."""
+    name = urlparse(source).path.rsplit("/", 1)[-1]
+    while name.lower().endswith((".gz", ".bin")):
+        name = name.rsplit(".", 1)[0]
+    return name
+
+
+def _read_ripple_file(path: str) -> bytes:
+    with open(path, "rb") as file:
+        return file.read(_MAX_RIPPLE_BYTES + 1)
+
+
+def _ripple_payload_size(data: bytes) -> int:
+    """Return the effect's uncompressed size, checking that gzip data is complete."""
+    if data[:2] != b"\x1f\x8b":
+        size = len(data)
+    else:
+        decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        size = len(decoder.decompress(data, _MAX_RIPPLE_BYTES + 1))
+        if not decoder.eof and size <= _MAX_RIPPLE_BYTES:
+            raise ValueError("the gzip data is incomplete")
+    if size > _MAX_RIPPLE_BYTES:
+        raise ValueError("it is larger than 16 MiB")
+    return size
 
 
 def _decode_base64_image_bytes(value: Any) -> bytes:
@@ -914,6 +947,72 @@ def _register_services(hass: HomeAssistant) -> None:
             else:
                 _LOGGER.error(f"Delete image failed: {gallery}/{filename}")
 
+    async def handle_upload_ripple(call: ServiceCall) -> None:
+        """Install a refresh effect (ripple) file on the targeted frames."""
+        entries = _get_entries_from_service_call(hass, call)
+        if not entries:
+            return
+        if path := call.data.get("file_path"):
+            if not hass.config.is_allowed_path(path):
+                raise ServiceValidationError(
+                    f"Home Assistant may not read {path}. Add its folder to allowlist_external_dirs."
+                )
+            source = path
+            try:
+                data = await hass.async_add_executor_job(_read_ripple_file, path)
+            except OSError as err:
+                raise ServiceValidationError(f"Could not read {path}: {err}") from err
+        elif url := call.data.get("url"):
+            source = url
+            try:
+                data = await _download_bytes(hass, async_process_play_media_url(hass, url))
+            except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+                raise HomeAssistantError(f"Could not download {url}: {err}") from err
+        else:
+            raise ServiceValidationError("Enter the effect file's URL or path.")
+
+        name = call.data.get("name") or _ripple_name_from_source(source)
+        if not RIPPLE_NAME.fullmatch(name):
+            raise ServiceValidationError(
+                f"'{name}' can't be an effect name. Use 1 to 32 letters, digits, '_' or '-'."
+            )
+        try:
+            size = await hass.async_add_executor_job(_ripple_payload_size, data)
+        except (ValueError, zlib.error) as err:
+            raise ServiceValidationError(f"The effect file can't be used: {err}") from err
+
+        for entry in entries:
+            runtime_data = _get_runtime_data(hass, entry)
+            info = runtime_data.coordinator.data or {}
+            width, height = info.get("width"), info.get("height")
+            if type(width) is int and type(height) is int and size < width * height:
+                raise ServiceValidationError(
+                    f"The effect has {size} bytes, fewer than the {width}x{height} screen's pixels. "
+                    "It was probably made for a smaller frame."
+                )
+            state = await runtime_data.api_client.get_ripples()
+            if state is None:
+                raise HomeAssistantError("Could not read the frame's effects. The frame may be asleep.")
+            names = [item["name"] for item in state["items"]]
+            limit = state.get("max")
+            if name not in names and type(limit) is int and len(names) >= limit:
+                raise ServiceValidationError(
+                    f"The frame already holds {len(names)} effects, its maximum. Delete one first."
+                )
+            await runtime_data.api_client.upload_ripple(name, data)
+            if call.data.get("activate") and not await runtime_data.api_client.set_current_ripple(name):
+                raise HomeAssistantError(f"{name} was installed but could not be made the active effect.")
+            await runtime_data.coordinator.async_refresh_ripples(wake=False)
+
+    async def handle_delete_ripple(call: ServiceCall) -> None:
+        """Remove a refresh effect (ripple) from the targeted frames."""
+        name = call.data["name"]
+        for entry in _get_entries_from_service_call(hass, call):
+            runtime_data = _get_runtime_data(hass, entry)
+            if not await runtime_data.api_client.delete_ripple(name):
+                raise HomeAssistantError(f"The frame could not delete the {name} effect.")
+            await runtime_data.coordinator.async_refresh_ripples(wake=False)
+
     # ---------------------------------------------------------------------------
     # Service registration
     # ---------------------------------------------------------------------------
@@ -967,6 +1066,21 @@ def _register_services(hass: HomeAssistant) -> None:
                 vol.Required("filename"): cv.string,
                 vol.Optional("gallery", default="default"): cv.string,
             },
+        ),
+        (
+            "upload_ripple",
+            handle_upload_ripple,
+            {
+                vol.Exclusive("url", "source"): cv.string,
+                vol.Exclusive("file_path", "source"): cv.string,
+                vol.Optional("name"): cv.string,
+                vol.Optional("activate", default=False): cv.boolean,
+            },
+        ),
+        (
+            "delete_ripple",
+            handle_delete_ripple,
+            {vol.Required("name"): cv.string},
         ),
     ]
 

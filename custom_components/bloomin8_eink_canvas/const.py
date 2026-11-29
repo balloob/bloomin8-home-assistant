@@ -29,6 +29,12 @@ ENDPOINT_GALLERY = "/gallery"  # Endpoint for gallery operations (GET/PUT/DELETE
 ENDPOINT_PLAYLIST_LIST = "/playlist/list"  # Endpoint for listing all playlists
 ENDPOINT_PLAYLIST = "/playlist"  # Endpoint for playlist operations (GET/PUT/DELETE)
 
+# API Endpoints - Ripple (refresh effect) APIs
+ENDPOINT_RIPPLE = "/ripple"  # Install (PUT) or delete (DELETE) an effect
+ENDPOINT_RIPPLE_LIST = "/ripple/list"  # Installed effects, the active one and the slot count
+ENDPOINT_RIPPLE_CURRENT = "/ripple/current"  # Choose the active effect, or null for none
+RIPPLE_NAME = re.compile(r"[A-Za-z0-9_-]{1,32}")
+
 # Default Values
 DEFAULT_NAME = "BLOOMIN8 Canvas"  # Default name for the device
 
@@ -126,4 +132,6 @@ SERVICE_NAMES = [
     "upload_images_multi",
     "upload_dithered_image_data",
     "delete_image",
+    "upload_ripple",
+    "delete_ripple",
 ]

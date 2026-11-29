@@ -77,6 +77,8 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
         self._playlists_last_attempt = 0.0
         self._playlists_updated_at = 0.0
         self._playlist_lock = asyncio.Lock()
+        self._ripples: list[str] | None = None
+        self._ripples_updated_at = 0.0
 
         self._playlist_index = -1
         self._playlist_deadline = 0
@@ -132,6 +134,9 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
             self._playlist_details = playlist_cache.get("details", {})
             self._playlists_last_attempt = playlist_cache.get("last_attempt", 0.0)
             self._playlists_updated_at = playlist_cache.get("updated_at", 0.0)
+            ripple_cache = cached.pop("_ripple_cache", {})
+            self._ripples = ripple_cache.get("names")
+            self._ripples_updated_at = ripple_cache.get("updated_at", 0.0)
             # Extract and restore the timestamp if present.
             if "_last_update_iso" in cached:
                 try:
@@ -162,6 +167,7 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
                 "updated_at": self._playlists_updated_at,
                 "last_attempt": self._playlists_last_attempt,
             },
+            "_ripple_cache": {"names": self._ripples, "updated_at": self._ripples_updated_at},
         }
         if self._last_successful_update is not None:
             cached["_last_update_iso"] = self._last_successful_update.isoformat()
@@ -210,6 +216,26 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
 
     def cached_playlist(self, name: str) -> dict[str, Any] | None:
         return self._playlist_details.get(name)
+
+    @property
+    def ripples(self) -> list[str] | None:
+        """Names of the effects installed on the frame, as last read."""
+        return self._ripples
+
+    def _store_ripples(self, state: dict[str, Any]) -> None:
+        self._ripples = [item["name"] for item in state["items"]]
+        self._ripples_updated_at = time.time()
+        self._store.async_delay_save(self._cache_contents, 1)
+
+    async def async_refresh_ripples(self, *, wake: bool = True) -> list[str] | None:
+        """Read the installed effects and publish the active one."""
+        state = await self._api.get_ripples(wake=wake)
+        if state is None:
+            return None
+        self._store_ripples(state)
+        if self.data is not None:
+            self.async_set_updated_data({**self.data, "ripple": state.get("current")})
+        return self._ripples
 
     async def async_refresh_playlists(self) -> None:
         async with self._playlist_lock:
@@ -489,6 +515,14 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
                         self.logger.debug("Could not refresh cached playlists: %s", err)
                 else:
                     await self.async_list_playlists(wake=False)
+            # Frames that report an effect also list them; read the list only while awake.
+            if "ripple" in data and (
+                self._ripples is None
+                or (data["ripple"] is not None and data["ripple"] not in self._ripples)
+                or time.time() - self._ripples_updated_at >= _PLAYLIST_CACHE_TTL
+            ):
+                if (state := await self._api.get_ripples(wake=False)) is not None:
+                    self._store_ripples(state)
             # A command or playlist tick may have published a newer photo during the read.
             if self.data is not previous:
                 return self.data

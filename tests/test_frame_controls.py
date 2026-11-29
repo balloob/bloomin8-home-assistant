@@ -503,7 +503,7 @@ class FrameControlTests(IsolatedAsyncioTestCase):
         hass, add = Mock(), Mock()
         await select.async_setup_entry(hass, entry, add)
         settings = {"sleep_duration": 604800, "max_idle": -1, "idx_wake_sens": 5}
-        for entity, (key, value) in zip(add.call_args.args[0], settings.items(), strict=True):
+        for entity, (key, value) in zip(add.call_args.args[0][:3], settings.items(), strict=True):
             await entity.async_select_option(entity.options[-1])
             api.update_settings.assert_awaited_with({key: value})
             coordinator.async_set_updated_data.assert_called_with({"battery": 80, key: value})
