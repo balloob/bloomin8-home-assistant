@@ -1,3 +1,4 @@
+import hashlib
 import asyncio
 import gzip
 from io import BytesIO
@@ -12,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
 from PIL import Image
+from http_fixtures import json_response
 from custom_components.bloomin8_eink_canvas.schema import vol
 
 from homeassistant.components.camera import helper as camera_helper
@@ -47,16 +49,18 @@ class FrameControlTests(IsolatedAsyncioTestCase):
             api = api_client.EinkCanvasApiClient(hass, "frame.local")
         model = "EL285TW2"
         name = "Logo_Ripple"
-        url = "https://storage.googleapis.com/example/ripple.bin.gz"
+        path = next(path for path in api_client._RIPPLE_HASHES if model in path)
+        url = "https://storage.googleapis.com" + path
         package = gzip.compress(b"test ripple")
-        state = Mock(status=200, json=AsyncMock(return_value={"current": None, "items": []}))
-        catalog = Mock(status=200, json=AsyncMock(return_value={"data": {
+        self.enterContext(patch.dict(api_client._RIPPLE_HASHES, {path: hashlib.sha256(package).hexdigest()}))
+        state = json_response({"current": None, "items": []})
+        catalog = json_response({"data": {
             "device_type": model, "name": name, "downloadUrl": url,
             "file_size": len(package), "compressed": True,
-        }}))
+        }})
         content = Mock(readexactly=AsyncMock(return_value=package), read=AsyncMock(return_value=b""))
-        download = Mock(content=content)
-        session.put.return_value.__aenter__.return_value = Mock()
+        download = Mock(content=content, status=200)
+        session.put.return_value.__aenter__.return_value = Mock(status=200)
         session.get.side_effect = [
             MagicMock(**{"__aenter__.return_value": response}) for response in (state, catalog, download)
         ]
@@ -74,9 +78,21 @@ class FrameControlTests(IsolatedAsyncioTestCase):
         self.assertEqual(select.args[0], "http://frame.local/ripple/current")
         self.assertEqual(select.kwargs["json"], {"name": name})
 
+        session.put.reset_mock()
+        for wrong_url, wrong_bytes in [(url.replace("bloomin8-release.appspot.com", "unknown"), package), (url, b"x" * len(package))]:
+            bad_catalog = json_response({"data": {
+                "device_type": model, "name": name, "downloadUrl": wrong_url, "file_size": len(package),
+            }})
+            content.readexactly.return_value = wrong_bytes
+            session.get.side_effect = [
+                MagicMock(**{"__aenter__.return_value": reply}) for reply in (state, bad_catalog, download)
+            ]
+            await api.async_install_default_ripple(model)
+            session.put.assert_not_called()
+
         session.get.reset_mock()
         session.put.reset_mock()
-        state.json.return_value = {"current": None, "items": [{"name": name}]}
+        state = json_response({"current": None, "items": [{"name": name}]})
         session.get.side_effect = [
             MagicMock(**{"__aenter__.return_value": response}) for response in (state, catalog)
         ]
@@ -87,13 +103,13 @@ class FrameControlTests(IsolatedAsyncioTestCase):
 
         session.get.reset_mock(side_effect=True)
         session.put.reset_mock()
-        state.json.return_value = {"current": "Custom", "items": [{"name": "Custom"}]}
+        state = json_response({"current": "Custom", "items": [{"name": "Custom"}]})
         session.get.return_value.__aenter__.return_value = state
         await api.async_install_default_ripple(model)
         self.assertEqual(session.get.call_count, 1)
         session.put.assert_not_called()
 
-        state.json.return_value = {"current": None, "items": []}
+        state = json_response({"current": None, "items": []})
         catalog.status = 503
         session.get.side_effect = [
             MagicMock(**{"__aenter__.return_value": response}) for response in (state, catalog)
@@ -205,17 +221,18 @@ class FrameControlTests(IsolatedAsyncioTestCase):
             client = api_client.EinkCanvasApiClient(
                 hass, "192.0.2.1", mac_address=mac, on_host_changed=record_host, ble_wake_wait_seconds=0
             )
+        client._session.get.return_value.__aenter__.return_value = json_response({"bt_mac": mac})
         client._last_ble_wake_attempt = monotonic()
         ping = AsyncMock(side_effect=[False, False, True])
         with (
             patch.object(client, "async_is_reachable", ping),
-            patch.object(api_client, "async_ble_wake", new_callable=AsyncMock, return_value=BleWakeResult(True, True, ip_address="192.0.2.2")) as wake,
+            patch.object(api_client, "async_ble_wake", new_callable=AsyncMock, return_value=BleWakeResult(True, True, ip_address="192.168.1.2")) as wake,
         ):
             self.assertTrue(await client.async_ensure_awake(force_ble=True))
         wake.assert_awaited_once_with(hass, mac, read_ip=True, on_connected=None)
-        self.assertEqual(client.host, "192.0.2.2")
-        record_host.assert_called_once_with("192.0.2.2")
-        self.assertEqual(ping.await_count, 3)
+        self.assertEqual(client.host, "192.168.1.2")
+        record_host.assert_called_once_with("192.168.1.2")
+        self.assertEqual(ping.await_count, 2)
 
     async def test_play_resolved_local_file_and_downloaded_photo(self):
         path = Path(self.enterContext(TemporaryDirectory())) / "photo.png"
@@ -261,9 +278,9 @@ class FrameControlTests(IsolatedAsyncioTestCase):
                 patch.object(integration.media_source, "async_get_media_image", return_value=None),
                 patch.object(integration.media_source, "async_resolve_media",
                              return_value=SimpleNamespace(path=local, url="/immich/photo")),
-                patch("custom_components.bloomin8_eink_canvas.media_player.async_process_play_media_url",
+                patch("custom_components.bloomin8_eink_canvas.media_input.async_process_play_media_url",
                       return_value=remote) as sign,
-                patch("custom_components.bloomin8_eink_canvas.media_player.async_get_clientsession",
+                patch("custom_components.bloomin8_eink_canvas.media_input.async_get_clientsession",
                       return_value=session),
                 patch.object(client, "async_ensure_awake", return_value=True),
             ):
@@ -493,6 +510,14 @@ class FrameControlTests(IsolatedAsyncioTestCase):
         self.assertEqual(
             await restarted_player.async_get_browse_image("image/jpeg", "/gallerys/default/missing.jpg"), (None, None)
         )
+        other_path = "/gallerys/default/other.jpg"
+        api.upload_image.return_value = other_path
+        await entry.runtime_data.library.async_upload_image(jpeg.getvalue(), "other.jpg", "default")
+        self.assertEqual(await restarted_player.async_get_browse_image("image/jpeg", other_path), expected)
+        other_entry = Mock()
+        other_entry.runtime_data.library = library.FrameLibrary(hass, api, "second-frame")
+        other = EinkDisplayMediaPlayer(coordinator, hass, other_entry, "Second frame")
+        self.assertEqual(await other.async_get_browse_image("image/jpeg", other_path), (None, None))
         api.get_image_bytes.assert_not_awaited()
         api.async_ensure_awake.assert_not_awaited()
 
@@ -525,13 +550,15 @@ class FrameControlTests(IsolatedAsyncioTestCase):
             call for call in hass.services.async_register.call_args_list
             if call.args[1] == "upload_image_url"
         )
-        schema = action.kwargs["schema"]
+        schema = action.args[3]
+        self.enterContext(patch.object(integration, "async_extract_config_entry_ids", return_value={"frame"}))
+        hass.async_run_hass_job.side_effect = lambda job, call: job.target(call)
         media = {
             "media_content_id": "media-source://image_upload/test",
             "media_content_type": "image/png",
             "metadata": {"title": "holiday.png"},
         }
-        data = schema({"media": media, "gallery": "Travel", "show_now": False, "process": False})
+        data = schema({"entity_id": "media_player.frame", "media": media, "gallery": "Travel", "show_now": False, "process": False})
         with self.assertRaises(vol.Invalid):
             schema({"media": media, "url": "https://example.com/image.jpg"})
         self.assertIn("url", schema({"url": "https://example.com/image.jpg"}))
@@ -548,11 +575,11 @@ class FrameControlTests(IsolatedAsyncioTestCase):
             path.write_bytes(png.getvalue())
             resolve.return_value = SimpleNamespace(path=path)
             image.return_value = None
-            await handler(Mock(data=data))
+            await handler(Mock(data=data, context=Mock(user_id=None)))
             resolve.assert_awaited_once_with(hass, media["media_content_id"], None)
             resolve.reset_mock()
             image.return_value = SimpleNamespace(content=png.getvalue())
-            await handler(Mock(data=data))
+            await handler(Mock(data=data, context=Mock(user_id=None)))
             resolve.assert_not_awaited()
 
         self.assertEqual(coordinator.async_request_refresh.await_count, 2)
@@ -584,3 +611,41 @@ class FrameControlTests(IsolatedAsyncioTestCase):
                 }
             )
         )
+
+    async def test_only_matching_private_frame_can_replace_host(self):
+        from aiohttp import ClientConnectionError
+
+        mac = "AA:BB:CC:DD:EE:FF"
+        host = "192.168.1.50"
+        for candidate, response, successful in [
+            ("127.0.0.1", None, False), ("frame.example", None, False), ("203.0.113.1", None, False),
+            (host, json_response({"bt_mac": mac}, 302), False), (host, json_response([]), False),
+            (host, json_response({"bt_mac": "12:34:56:78:9A:BC"}), False),
+            (host, json_response({"bt_mac": mac.lower().replace(":", "")}), True),
+        ]:
+            with self.subTest(candidate=candidate, success=successful):
+                session = MagicMock()
+                persist = Mock()
+                api = api_client.EinkCanvasApiClient(
+                    Mock(), "old-frame", mac_address=mac, session=session,
+                    ble_wake_wait_seconds=0, on_host_changed=persist,
+                )
+                if response:
+                    cm = MagicMock()
+                    cm.__aenter__.return_value = response
+                    session.get.side_effect = [ClientConnectionError(), cm] if successful else [cm]
+                with (
+                    patch.object(api, "async_is_reachable", return_value=False),
+                    patch.object(api_client, "_HTTP_ONLINE_POLL_INTERVAL_SECONDS", 0),
+                    patch.object(api_client, "async_ble_wake", return_value=BleWakeResult(True, True, ip_address=candidate)),
+                ):
+                    self.assertEqual(await api.async_ensure_awake(force_ble=True), successful)
+                if response:
+                    self.assertIs(session.get.call_args.kwargs["allow_redirects"], False)
+                else:
+                    session.get.assert_not_called()
+                self.assertEqual(api.host, candidate if successful else "old-frame")
+                if successful:
+                    persist.assert_called_once_with(candidate)
+                else:
+                    persist.assert_not_called()

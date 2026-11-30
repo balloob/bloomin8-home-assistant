@@ -1,5 +1,6 @@
 """Frame HTTP commands against a local server."""
 
+
 import asyncio
 import json
 from unittest import IsolatedAsyncioTestCase
@@ -9,6 +10,7 @@ from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
 from homeassistant.exceptions import HomeAssistantError
 
+from http_fixtures import json_response
 from custom_components.bloomin8_eink_canvas.api_client import EinkCanvasApiClient
 
 
@@ -20,6 +22,8 @@ class FrameHttpTests(IsolatedAsyncioTestCase):
 
         async def handle(request):
             self.requests.append((request.method, request.path, dict(request.query), await request.read()))
+            if self.status == 307 and request.path != "/redirected":
+                return web.Response(status=307, headers={"Location": "/redirected"})
             if isinstance(self.payload, str):
                 return web.Response(text=self.payload, status=self.status)
             return web.json_response(self.payload, status=self.status)
@@ -339,7 +343,7 @@ class FrameHttpTests(IsolatedAsyncioTestCase):
         self.api._session = session
         def response(status, data):
             cm = AsyncMock()
-            cm.__aenter__.return_value = Mock(status=status, json=AsyncMock(return_value=data))
+            cm.__aenter__.return_value = json_response(data, status)
             return cm
 
         preset = {"device_type": "M", "name": "wave", "file_size": 48, "downloadUrl": "https://storage.googleapis.com/file"}
@@ -363,8 +367,58 @@ class FrameHttpTests(IsolatedAsyncioTestCase):
         self.assertRegex(self.api._sanitize_filename(""), r"^ha_\d+\.jpg$")
         self.assertEqual(self.api._sanitize_filename("A photo.jpeg"), "A_photo.jpg")
         self.assertLessEqual(len(self.api._sanitize_filename("x" * 100)), 80)
-        self.assertEqual(self.api._truncate("abcdef", limit=3), "abc…")
         self.api._host = "frame:port"
         self.assertEqual(self.api._split_host_port(), ("frame:port", 80))
         self.api._host = "frame"
         self.assertEqual(self.api._split_host_port(), ("frame", 80))
+
+    async def test_follows_no_frame_redirects_and_logs_no_body(self):
+        self.status = 307
+        self.payload = "private frame response marker"
+        with self.assertLogs("custom_components.bloomin8_eink_canvas.api_client", "DEBUG") as records:
+            self.assertIsNone(await self.api.get_device_info(wake=True))
+            self.assertFalse(await self.api.show_next())
+            self.assertIsNone(await self.api.get_status(wake=True))
+        self.assertNotIn("/redirected", [req[1] for req in self.requests])
+        self.status = 400
+        with self.assertLogs("custom_components.bloomin8_eink_canvas.api_client", "DEBUG") as errors:
+            self.assertFalse(await self.api.show_image("a.jpg"))
+        self.assertNotIn(self.payload, "\n".join(records.output + errors.output))
+        import ast
+        import inspect
+        tree = ast.parse(inspect.getsource(inspect.getmodule(EinkCanvasApiClient)))
+        for call in ast.walk(tree):
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and ast.unparse(call.func.value) == "self._session":
+                self.assertIn(("allow_redirects", "False"), [(kw.arg, ast.unparse(kw.value)) for kw in call.keywords])
+
+    async def test_rejects_invalid_frame_paths_before_sending(self):
+        for path in ["/gallerys/Trips/..", "/gallerys/../name", "/gallerys/Trips/name/extra"]:
+            self.assertFalse(await self.api.show_image(path))
+        self.assertEqual(self.requests, [])
+
+    async def test_lenient_reader_bounds_chunked_declared_and_unframed_responses(self):
+        for headers, body in [
+            (b"Content-Length: 5", b""), (b"Transfer-Encoding: chunked", b"3\r\nabc\r\n2\r\n"),
+            (b"X-Test: yes", b"abcde"), (b"Transfer-Encoding: chunked", b""),
+        ]:
+            reader = asyncio.StreamReader()
+            reader.feed_data(b"HTTP/1.1 200 OK\r\n" + headers + b"\r\n\r\n" + body)
+            reader.feed_eof()
+            with patch("custom_components.bloomin8_eink_canvas.api_client.MAX_RESPONSE_BYTES", 4), self.assertRaises(ConnectionError):
+                await self.api._read_http_response_lenient(reader, timeout=1)
+
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+
+        async def trickle():
+            while True:
+                reader.feed_data(b"1\r\na\r\n")
+                await asyncio.sleep(0.005)
+
+        task = asyncio.create_task(trickle())
+        try:
+            with self.assertRaises(TimeoutError):
+                await self.api._read_http_response_lenient(reader, timeout=0.03)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

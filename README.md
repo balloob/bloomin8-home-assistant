@@ -81,6 +81,8 @@ On the integration entry, use **Reconfigure** to change the IP address. Open **C
 
 To remove a frame, open its integration entry in **Settings → Devices & services** and select **⋮ → Delete**. Home Assistant removes its local cache. Photos and playlists stay on the frame. After removing the last entry, you can also remove the download from Marketplace and restart Home Assistant.
 
+Home Assistant uses a bearer token for media-player artwork. Anyone who has a frame’s artwork URL can use its token to view any cached photo preview for that frame. Keep artwork URLs private.
+
 ## Image actions
 
 Playing a photo from Home Assistant Media uploads it and requests display in the same operation. Home Assistant reduces JPEG quality when needed to fit the frame’s 4 MiB upload limit while preserving the crop and dimensions.
@@ -91,7 +93,9 @@ Playing a photo from Home Assistant Media uploads it and requests display in the
   * `bloomin8_eink_canvas.upload_dithered_image_data`: Show raw image data prepared for the frame. Reports wake and upload failures as action errors; HTTP acceptance does not confirm physical refresh. [BLOOMIN8 file format reference](https://bloomin8.readme.io/reference/post_image-dataupload).
   * `bloomin8_eink_canvas.delete_image`: Delete a specific image from a gallery.
 
-All five actions accept Home Assistant targets, including frame entities, devices, and areas. Omitting the target applies the action to every loaded frame. The default gallery is `default`.
+Upload and delete actions require an administrator and an explicit frame target. You can target frame entities, devices, or areas. The default gallery is `default`.
+
+For direct URLs, add the source to Home Assistant’s `allowlist_external_urls` and use the final URL. For direct file paths, configure `allowlist_external_dirs`. Home Assistant media sources can also provide files from configured media directories.
 
 | Action | Parameters |
 | --- | --- |

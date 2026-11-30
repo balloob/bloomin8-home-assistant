@@ -34,7 +34,7 @@ from homeassistant.util import dt as dt_util
 
 from .api_client import EinkCanvasApiClient, keep_awake_during_sync
 from .const import DOMAIN
-from .playlist_timing import position_at
+from .playlist_timing import MAX_FRAME_TIME, clamp_durations, position_at
 
 if TYPE_CHECKING:
     from . import EinkCanvasConfigEntry
@@ -44,6 +44,13 @@ _LOGGER = logging.getLogger(__name__)
 STORAGE_VERSION = 2
 STORAGE_KEY_PREFIX = f"{DOMAIN}.coordinator_cache"
 _PLAYLIST_CACHE_TTL = 24 * 60 * 60
+
+
+_CACHE_FIELDS = {
+    "battery", "beep_on", "board_model", "free_size", "fs_ready", "height", "idx_wake_sens",
+    "image", "max_idle", "next_time", "play_duration", "play_type", "playback_estimated",
+    "playlist", "screen_model", "sleep_duration", "version", "width",
+}
 
 
 class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
@@ -95,7 +102,7 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
             self._cancel_wake()
             self._cancel_wake = None
         self._next_wake = 0
-        if epoch <= dt_util.utcnow().timestamp():
+        if type(epoch) is not int or not dt_util.utcnow().timestamp() < epoch <= MAX_FRAME_TIME:
             return
 
         async def refresh_after_wake(now: datetime) -> None:
@@ -132,6 +139,8 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
             playlist_cache = cached.pop("_playlist_cache", {})
             self._playlists = playlist_cache.get("summaries")
             self._playlist_details = playlist_cache.get("details", {})
+            for playlist in self._playlist_details.values():
+                clamp_durations(playlist)
             self._playlists_last_attempt = playlist_cache.get("last_attempt", 0.0)
             self._playlists_updated_at = playlist_cache.get("updated_at", 0.0)
             # Extract and restore the timestamp if present.
@@ -146,14 +155,17 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
             self._playlist_index = cached.pop("_playlist_index", -1)
             self._playlist_deadline = cached.pop("_playlist_deadline", 0)
             self._deadline_known = cached.pop("_deadline_known", False)
+            trimmed = cached.keys() - _CACHE_FIELDS
+            for field in trimmed:
+                del cached[field]
             self._track_playlist(cached, restore=True)
             super().async_set_updated_data(cached)
-            if self._playlist_deadline:
+            if self._playlist_deadline or trimmed:
                 self._store.async_delay_save(self._cache_contents, 1)
 
     def _cache_contents(self) -> dict[str, Any]:
         cached = {
-            **(self.data or {}),
+            **{key: value for key, value in (self.data or {}).items() if key in _CACHE_FIELDS},
             "_next_pull_wake": self._next_wake,
             "_playlist_index": self._playlist_index,
             "_playlist_deadline": self._playlist_deadline,
@@ -306,7 +318,9 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
 
     def _track_playlist(self, info: dict[str, Any], *, index: int | None = None, restore: bool = False) -> None:
         old_index, deadline = self._playlist_index, self._playlist_deadline
-        known = self._deadline_known
+        if type(deadline) is not int or not 0 <= deadline <= MAX_FRAME_TIME:
+            deadline = 0
+        known = self._deadline_known and bool(deadline)
         self._stop_playlist_clock()
         if self._shutdown_requested or info.get("play_type") not in (2, "2"):
             return
@@ -320,7 +334,7 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
         now = int(time.time())
         if index is None:
             same_playlist = restore or (self.data or {}).get("playlist") == name
-            if same_playlist and 0 <= old_index < len(paths) and paths[old_index] == path:
+            if same_playlist and type(old_index) is int and 0 <= old_index < len(paths) and paths[old_index] == path:
                 index = old_index
             else:
                 if paths.count(path) != 1:
@@ -343,13 +357,19 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
         position = position_at(playlist, index, deadline, now)
         if position is None:
             return
-        self._playlist_index, self._playlist_deadline = position
+        item_index, next_deadline = position
+        next_deadline = min(next_deadline, MAX_FRAME_TIME)
+        try:
+            scheduled = datetime.fromtimestamp(next_deadline, UTC)
+        except (ValueError, OSError, OverflowError):
+            return
+        self._playlist_index, self._playlist_deadline = item_index, next_deadline
         self._deadline_known = known
         if deadline and now >= deadline:
             item = items[self._playlist_index]
             info.update(image=item["name"], play_duration=item.get("duration"), playback_estimated=True)
         self._cancel_advance = async_track_point_in_utc_time(
-            self.hass, self._advance_playlist_clock, datetime.fromtimestamp(self._playlist_deadline, UTC)
+            self.hass, self._advance_playlist_clock, scheduled
         )
 
     @callback

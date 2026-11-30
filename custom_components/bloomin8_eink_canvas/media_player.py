@@ -5,7 +5,6 @@ import asyncio
 import logging
 import time
 from contextlib import suppress
-from io import BytesIO
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote
@@ -23,15 +22,15 @@ from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.components.media_player.browse_media import async_process_play_media_url
 from homeassistant.exceptions import HomeAssistantError
 
 from .coordinator import EinkCanvasDeviceInfoCoordinator
 from . import EinkCanvasConfigEntry
 from . import _convert_to_rgb, _encode_upload_jpeg, _portrait_resolution, _process_with_orientation
 from .library import PREVIEW_MEDIA_TYPE
+from .media_input import download_image, open_image, read_local_image, read_resolved_image
 
 from .const import (
     DOMAIN,
@@ -268,7 +267,7 @@ class EinkDisplayMediaPlayer(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator],
 
         try:
             # Add log
-            _LOGGER.debug(f"Playing media: {media_id}")
+            _LOGGER.debug("Playing media")
 
             # Guard clause: Handle gallery images directly
             if media_id.startswith("/gallerys/"):
@@ -288,16 +287,11 @@ class EinkDisplayMediaPlayer(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator],
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="frame_resolution")
 
             # Handle external images - upload and show
-            image_data = await self._load_image_data(media_id)
-            if not image_data:
-                _LOGGER.error(f"Failed to load image: {media_id}")
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN, translation_key="load_image",
-                    translation_placeholders={"media_id": str(media_id)},
-                )
-
-            # Process image for e-ink display
-            processed_image_data = await self._process_image(image_data)
+            try:
+                image_data = await self._load_image_data(media_id)
+                processed_image_data = await self._process_image(image_data)
+            except Exception:
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="read_image") from None
 
             # Generate filename and upload
             filename = f"ha_{int(time.time() * 1000)}.jpg"
@@ -314,18 +308,15 @@ class EinkDisplayMediaPlayer(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator],
                     translation_placeholders={"filename": str(filename)},
                 )
 
-            _LOGGER.debug("Frame accepted image for display: %s", uploaded_path)
+            _LOGGER.debug("Frame accepted image for display")
             await runtime_data.coordinator.async_request_refresh()
 
         except HomeAssistantError:
             raise
-        except Exception as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="play_media",
-                translation_placeholders={"err": str(err)},
-            ) from err
+        except Exception:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="read_image") from None
 
-    async def _load_image_data(self, media_id: str) -> bytes | Path | None:
+    async def _load_image_data(self, media_id: str) -> bytes:
         """Resolve a local file or read an image from a snapshot or URL."""
         if media_source.is_media_source_id(media_id):
             try:
@@ -353,26 +344,17 @@ class EinkDisplayMediaPlayer(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator],
             if snapshot is not None:
                 return snapshot.content
             item = await media_source.async_resolve_media(self.hass, media_id, self.entity_id)
-            if item.path is not None:
-                return item.path
-            media_id = async_process_play_media_url(self.hass, item.url)
+            return await read_resolved_image(self.hass, item, media_id)
 
-        # Handle URL
-        if not media_id.startswith("/"):
-            session = async_get_clientsession(self.hass)
-            async with session.get(media_id) as response:
-                if response.status != 200:
-                    _LOGGER.error("Failed to download image from URL: %s", response.status)
-                    return None
-                return await response.read()
+        if media_id.startswith("/"):
+            return await self.hass.async_add_executor_job(read_local_image, self.hass, Path(media_id))
+        return await download_image(self.hass, media_id)
 
-        return Path(media_id)
-
-    async def _process_image(self, source: bytes | Path) -> bytes:
+    async def _process_image(self, source: bytes) -> bytes:
         def prepare() -> bytes:
-            from PIL import Image, ImageOps
+            from PIL import ImageOps
 
-            with Image.open(source if isinstance(source, Path) else BytesIO(source)) as original:
+            with open_image(source) as original:
                 image = _convert_to_rgb(ImageOps.exif_transpose(original))
                 options = self._config_entry.options
                 framed = _process_with_orientation(
@@ -441,7 +423,7 @@ class EinkDisplayMediaPlayer(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator],
                     msg,
                 )
             else:
-                _LOGGER.error("Error browsing media: %s", msg)
+                _LOGGER.error("Error browsing media: %s", type(err).__name__)
             return BrowseMedia(
                 title="Error",
                 media_class=MediaClass.DIRECTORY,

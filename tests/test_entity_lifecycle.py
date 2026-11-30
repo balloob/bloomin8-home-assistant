@@ -135,16 +135,21 @@ class EntityTests(IsolatedAsyncioTestCase):
                 browse.side_effect = ValueError(failure)
                 self.assertFalse((await player.async_browse_media("directory", "local_media")).can_play)
         from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from http_fixtures import set_body
 
-        self.assertEqual(await player._load_image_data("/media/photo.jpg"), Path("/media/photo.jpg"))
+        player.hass.async_add_executor_job = AsyncMock(side_effect=lambda fn, *args: fn(*args))
+        path = Path(self.enterContext(TemporaryDirectory())) / "photo.jpg"
+        path.write_bytes(b"photo")
+        self.assertEqual(await player._load_image_data(str(path)), b"photo")
         item = self.enterContext(patch.object(media_player.media_source, "async_resolve_media"))
         snapshot = self.enterContext(patch.object(media_player.media_source, "async_get_media_image"))
         snapshot.return_value = None
-        item.return_value = Mock(path=Path("/media/photo.jpg"))
-        self.assertEqual(await player._load_image_data("media-source://demo/img"), item.return_value.path)
-        session = self.enterContext(patch.object(media_player, "async_get_clientsession")).return_value
+        item.return_value = Mock(path=path)
+        self.assertEqual(await player._load_image_data("media-source://demo/img"), b"photo")
+        session = self.enterContext(patch("custom_components.bloomin8_eink_canvas.media_input.async_get_clientsession")).return_value
         response = AsyncMock(status=200)
-        response.read.return_value = b"photo"
+        set_body(response, b"photo")
         session.get.return_value.__aenter__.return_value = response
         url = "https://example.org/photo"
         self.assertEqual(await player._load_image_data(url), b"photo")
@@ -157,12 +162,12 @@ class EntityTests(IsolatedAsyncioTestCase):
         response.status = 404
         with self.assertRaises(HomeAssistantError) as raised:
             await player.async_play_media("image", url)
-        self.assertEqual(raised.exception.translation_key, "load_image")
+        self.assertEqual(raised.exception.translation_key, "read_image")
         response.status = 200
         player._process_image = AsyncMock(side_effect=ValueError("bad file"))
         with self.assertRaises(HomeAssistantError) as raised:
             await player.async_play_media("image", url)
-        self.assertEqual(raised.exception.translation_key, "play_media")
+        self.assertEqual(raised.exception.translation_key, "read_image")
         player._process_image.side_effect = None
         self.entry.runtime_data.library.async_upload_image = AsyncMock(return_value=None)
         with self.assertRaises(HomeAssistantError) as raised:

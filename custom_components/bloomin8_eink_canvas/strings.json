@@ -29,7 +29,7 @@
             },
             "wifi": {
                 "title": "Device setup",
-                "description": "Enter the Wi-Fi network details for this frame. Leave the device name blank to keep its current name.",
+                "description": "Verify that {address} is the Bluetooth address on your frame. Home Assistant sends the Wi-Fi password to this address over an unencrypted Bluetooth connection. Leave the device name blank to keep its current name.",
                 "data": {
                     "name": "Device name",
                     "ssid": "Network name",
@@ -349,6 +349,9 @@
         "start_playlist": {
             "message": "Could not start the playlist"
         },
+        "invalid_name": {
+            "message": "Use a single gallery name or filename without path separators."
+        },
         "target_frame": {
             "message": "Select a loaded BLOOMIN8 frame."
         },
@@ -365,7 +368,7 @@
             "message": "Frame rejected the image upload."
         },
         "upload_rejected": {
-            "message": "Frame rejected the upload (HTTP {status}): {detail}"
+            "message": "Frame rejected the upload (HTTP {status})."
         },
         "wake_failed": {
             "message": "Could not wake the frame or keep it awake"

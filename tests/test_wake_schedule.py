@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
 from homeassistant.exceptions import HomeAssistantError
 
+from http_fixtures import json_response
 from custom_components.bloomin8_eink_canvas import coordinator as module
 from custom_components.bloomin8_eink_canvas.api_client import EinkCanvasApiClient
 
@@ -144,17 +145,15 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
         api = object.__new__(EinkCanvasApiClient)
         api._host = "frame.local"
         api._session = MagicMock()
-        reply = Mock(status=200, json=AsyncMock())
-        api._session.get.return_value.__aenter__.return_value = reply
         for settings, expected in [
             ({"upstream_on": True, "next_cron_time": 1800000000}, 1800000000),
             ({"upstream_on": False, "next_cron_time": 1800000000}, 0),
             ({"upstream_on": True, "next_cron_time": 0}, 0),
             ({"next_time": 1800000000}, None),
         ]:
-            reply.json.return_value = settings
+            api._session.get.return_value.__aenter__.return_value = json_response(settings)
             self.assertEqual(await api.get_next_pull_wake(), expected)
-        api._session.get.assert_called_with("http://frame.local/upstream/pull_settings")
+        api._session.get.assert_called_with("http://frame.local/upstream/pull_settings", allow_redirects=False, auto_decompress=False)
 
     async def test_schedule_replacement_and_sleeping_frame(self):
         coord = self._coordinator()
@@ -283,7 +282,7 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
         api._host = "frame.local"
         api._session = MagicMock()
         api.async_ensure_awake = AsyncMock()
-        reply = Mock(status=200, json=AsyncMock(return_value=[]))
+        reply = json_response([])
         api._session.get.return_value.__aenter__.return_value = reply
 
         self.assertEqual(await api.get_playlists(wake=False), [])
@@ -319,3 +318,26 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
         from custom_components.bloomin8_eink_canvas.playlist_timing import position_at
         for playlist in ({"list": []}, {"type": "time", "list": [{"name": "a", "time": "invalid"}]}):
             self.assertIsNone(position_at(playlist, 0, 0, 1000))
+
+    async def test_restore_scrubs_network_identity_and_bounds_deadlines(self):
+        coord = self._coordinator()
+        private = {"sta_ssid": "home", "sta_ip": "address", "bt_mac": "bluetooth", "mac": "wifi", "sn": "serial"}
+        coord._store.async_load.return_value = {
+            **private, "battery": 63, "play_type": 2, "image": "a", "playlist": "All",
+            "_playlist_index": 0, "_playlist_deadline": 10**50, "_next_pull_wake": 10**50,
+            "_playlist_cache": {"details": {"All": {"list": [{"name": "a", "duration": 10**40}]}}},
+        }
+        with patch.object(module, "async_track_point_in_utc_time") as track:
+            await coord.async_load_cached_data()
+            self.assertEqual(coord.data["battery"], 63)
+            self.assertEqual(coord._playlist_deadline, 0xFFFFFFFF)
+            self.assertEqual(coord.cached_playlist("All")["list"][0]["duration"], 0xFFFFFFFF)
+            self.assertEqual(int(track.call_args.args[-1].timestamp()), 0xFFFFFFFF)
+            coord._store.async_delay_save.assert_called()
+            self.assertFalse(private.keys() & coord.data.keys())
+            coord.data.update(private)
+            self.assertFalse(private.keys() & coord._cache_contents().keys())
+            with patch.object(module, "datetime") as clock:
+                clock.fromtimestamp.side_effect = OverflowError()
+                coord._track_playlist(coord.data)
+                self.assertEqual(coord._playlist_deadline, 0)

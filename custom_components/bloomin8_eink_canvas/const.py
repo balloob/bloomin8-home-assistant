@@ -1,6 +1,8 @@
 """Constants for the BLOOMIN8 E-Ink Canvas integration."""
 
+from typing import TypeGuard
 import re
+from ipaddress import IPv4Address, IPv4Network
 
 DOMAIN = "bloomin8_eink_canvas"
 
@@ -38,7 +40,7 @@ DEFAULT_NAME = "BLOOMIN8 Canvas"  # Default name for the device
 #   7.3" Canvas: 480x800
 #   13.3" Canvas: 1200x1600
 #   28.5" Canvas: 2160x3060
-SUPPORTED_FORMATS = ["JPEG", "JPG", "PNG", "GIF", "BMP", "WEBP"]  # Supported input image formats that will be converted to JPEG
+SUPPORTED_FORMATS = ("JPEG", "PNG", "GIF", "BMP", "WEBP")
 
 # Configuration
 CONF_NAME = "name"
@@ -49,6 +51,17 @@ CONF_CONTAIN_COLOR = "contain_color"
 CONF_MAC_ADDRESS = "mac_address"
 CONF_BLUETOOTH_REACHED = "bluetooth_reached"
 CONF_BLUETOOTH_PRESENCE = "bluetooth_presence"
+
+_PRIVATE_NETWORKS = tuple(IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+
+def is_private_frame_ip(host: str) -> bool:
+    try:
+        address = IPv4Address(host)
+    except ValueError:
+        return False
+    return any(address in network for network in _PRIVATE_NETWORKS)
+
 
 def normalize_bt_mac(address: str | None) -> str | None:
     if not isinstance(address, str):
@@ -127,3 +140,13 @@ SERVICE_NAMES = [
     "upload_dithered_image_data",
     "delete_image",
 ]
+
+
+def is_path_segment(value: object) -> TypeGuard[str]:
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and value.isprintable()
+        and value not in (".", "..")
+        and not any(char in value for char in "/\\%?#\x00")
+    )

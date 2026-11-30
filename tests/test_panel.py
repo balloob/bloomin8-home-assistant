@@ -25,7 +25,7 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
 
     async def test_register_admin_iframe_once(self):
         self.hass.http.async_register_static_paths = AsyncMock()
-        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work: work())
+        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work, *args: work(*args))
         with patch.object(panel.websocket_api, "async_register_command") as register:
             await panel.async_setup_panel(self.hass)
         self.assertEqual(register.call_count, 6)
@@ -192,7 +192,7 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
     async def test_upload_uses_existing_frame_image_processing(self):
         entry = Mock(entry_id="one", options={panel.CONF_CONTAIN_COLOR: "#000000"})
         self.entry.options = entry.options
-        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work: work())
+        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work, *args: work(*args))
         self.library.async_upload_image = AsyncMock(return_value="/gallerys/travel/test.jpg")
         for framing, size, edge in (
             (None, (480, 800), 0),
@@ -216,7 +216,7 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
                     self.assertEqual(jpeg.getpixel((0, 0)), (edge, edge, edge))
 
     async def test_frame_data_upload_preserves_bytes_and_reports_rejection(self):
-        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work: work())
+        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work, *args: work(*args))
         self.coordinator.async_request_refresh = AsyncMock()
         message = "The frame did not respond before the upload timed out."
         self.api.upload_dithered_image_data.side_effect = [True, False, HomeAssistantError(message)]
@@ -241,7 +241,7 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
 
     async def test_upload_reports_empty_and_invalid_files_before_contacting_frame(self):
         self.entry.options = {}
-        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work: work())
+        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work, *args: work(*args))
         for raw, message in ((b"", "file was empty"), (b"invalid", "7 bytes")):
             with self.subTest(raw=raw):
                 file = FileField("image", "picked.jpg", BytesIO(raw), "image/jpeg", {})
@@ -255,7 +255,7 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
 
     async def test_upload_uses_selected_crop_and_returns_preview(self):
         self.entry.options = {}
-        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work: work())
+        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work, *args: work(*args))
         path = "/gallerys/travel/test.jpg"
         self.library.async_upload_image = AsyncMock(return_value=path)
         self.library.image.return_value = {"preview": "cached"}
@@ -334,7 +334,7 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
             panel._library(self.runtime)
 
     async def test_upload_rejects_invalid_fields(self):
-        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work: work())
+        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work, *args: work(*args))
         file = FileField("image", "a.jpg", BytesIO(b"jpg"), "image/jpeg", {})
         for fields in [
             {}, {"image": file, "gallery": "../outside"}, {"image": file, "gallery": "a", "framing": "bad"},

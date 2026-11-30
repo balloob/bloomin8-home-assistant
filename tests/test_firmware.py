@@ -1,6 +1,7 @@
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
+from http_fixtures import json_response
 from custom_components.bloomin8_eink_canvas import update
 
 
@@ -22,7 +23,7 @@ class FirmwareTests(IsolatedAsyncioTestCase):
                 ]]},
             ]
             for response, page in zip(responses, pages, strict=True):
-                response.__aenter__.return_value.json = AsyncMock(return_value=page)
+                response.__aenter__.return_value = json_response(page)
                 response.__aenter__.return_value.raise_for_status = Mock()
             get_session.return_value.get.side_effect = responses
             await entity.async_update()
@@ -59,11 +60,11 @@ class FirmwareTests(IsolatedAsyncioTestCase):
                     get = session.return_value.get
                     response = get.return_value.__aenter__.return_value
                     response.raise_for_status = Mock()
-                    response.json.return_value = {"items": [
+                    get.return_value.__aenter__.return_value = json_response({"items": [
                         {"name": prefix + filename}, {"name": prefix + "unrelated_9.9.9.bin"},
-                    ]}
+                    ]})
                     await entity.async_update()
-                    get.assert_called_once_with(update._BUCKET, params={"prefix": prefix})
+                    get.assert_called_once_with(update._BUCKET, params={"prefix": prefix}, allow_redirects=False, auto_decompress=False, headers={"Accept-Encoding": "identity"})
                 self.assertEqual(entity.latest_version, version)
                 self.assertEqual(entry.runtime_data.api_client.mock_calls, [])
 
@@ -80,7 +81,30 @@ class FirmwareTests(IsolatedAsyncioTestCase):
             self.assertEqual(len(records.records), 1)
             self.assertFalse(entity.available)
             response.raise_for_status.side_effect = None
-            response.json.return_value = {"items": []}
+            session.return_value.get.return_value.__aenter__.return_value = json_response({"items": []})
             with self.assertLogs(update._LOGGER, "INFO"):
                 await entity.async_update()
             self.assertTrue(entity.available)
+
+    async def test_catalog_handles_bad_pages_and_ignores_invalid_objects(self):
+        entity = update.FrameFirmware(Mock(), "285")
+        entity.hass = Mock()
+        with patch.object(update, "async_get_clientsession") as session:
+            get = session.return_value.get
+            for page in [None, [], {"items": None}, {"nextPageToken": []}, {"nextPageToken": "repeated"}]:
+                get.return_value.__aenter__.return_value = json_response(page)
+                await entity.async_update()
+                self.assertFalse(entity.available)
+            get.return_value.__aenter__.return_value = json_response({"items": [
+                {}, None, "bad", {"name": 42}, {"name": "eink_frame_ota/285/ota1.2.3.tar"},
+            ]})
+            await entity.async_update()
+            self.assertEqual(entity.latest_version, "1.2.3")
+            self.assertTrue(entity.available)
+
+    def test_validation_actions_use_commit_pins(self):
+        from pathlib import Path
+
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/validate.yaml").read_text()
+        for action in ["hacs/action", "home-assistant/actions/hassfest"]:
+            self.assertRegex(workflow, rf"(?m)^\s*uses: {action}@[0-9a-f]{{40}}$")

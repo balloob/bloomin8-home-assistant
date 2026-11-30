@@ -16,7 +16,7 @@ from custom_components.bloomin8_eink_canvas import config_flow as flow
 
 
 MAC = "AA:BB:CC:DD:EE:FF"
-HOST = "192.0.2.1"
+HOST = "192.168.1.9"
 INFO = {"type": "warptrek", "name": "Kitchen", "bt_mac": "aabbccddeeff", "sn": "123"}
 
 
@@ -112,7 +112,7 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
         discovery.context = {"source": "bluetooth"}
         discovery._async_in_progress = Mock(return_value=[])
         advertisement = SimpleNamespace(
-            address=MAC, name="BLOOMIN8", manufacturer_data={}, service_uuids=[]
+            address=MAC, name="BLOOMIN8", manufacturer_data={319: bytes(6) + b"BATT0280"}, service_uuids=[]
         )
         self.read.reset_mock()
         with self.assertRaises(AbortFlow) as abort:
@@ -244,6 +244,9 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
         result = await self.flow.async_step_recovery({"action": "wifi"})
         self.wake.return_value.ip_address = HOST
         self.assertEqual(result["step_id"], "wifi")
+        self.assertEqual(result["description_placeholders"], {"address": MAC})
+        strings = json.loads(Path(integration.__file__).with_name("strings.json").read_text())
+        self.assertIn("unencrypted Bluetooth", strings["config"]["step"]["wifi"]["description"])
         self.assertEqual(list(result["data_schema"].schema), ["name", "ssid", "password"])
         fields = {"name": "Living Room", "ssid": "Test network", "password": "test-only"}
         rename = AsyncMock(side_effect=[False, True])
@@ -400,7 +403,7 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
             self.assertFalse(response)
             receive = client.start_notify.await_args.args[1]
             receive(b'{"msg":"greet","data":{}}\r\n{"msg":"greet","data":{"si')
-            receive(b'p":"192.0.2.1"}}\r\n')
+            receive(b'p":"192.168.1.9"}}\r\n')
 
         client.write_gatt_char = write
         info = await FrameBluetoothClient(client).get_info(wait_for_ip=True)
@@ -588,7 +591,7 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
 
         def advertisement(mac):
             return SimpleNamespace(
-                address=mac, name="BLOOMIN8", manufacturer_data={}, service_uuids=[]
+                address=mac, name="BLOOMIN8", manufacturer_data={319: bytes(6) + b"BATT0280"}, service_uuids=[]
             )
 
         scan = self.enterContext(patch.object(flow.bluetooth, "async_request_active_scan"))
@@ -626,7 +629,10 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
     async def test_discovery_filters_and_legacy_scan_api(self):
         ad = SimpleNamespace(address=MAC, name="Other", manufacturer_data={}, service_uuids=[])
         self.assertEqual((await self.flow.async_step_bluetooth(ad))["reason"], "not_supported")
-        ad.service_uuids = list(flow.BLE_SERVICE_UUIDS)
+        ad.name = "BLOOMIN8"
+        ad.service_uuids = ["0000fff0-0000-1000-8000-00805f9b34fb"]
+        self.assertFalse(flow._is_probably_bloomin8(ad))
+        ad.manufacturer_data = {319: bytes(6) + b"BATT0280"}
         ad.address = "invalid"
         self.assertEqual((await self.flow.async_step_bluetooth(ad))["reason"], "not_supported")
         self.flow.hass.config.components = {"bluetooth"}

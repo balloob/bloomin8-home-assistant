@@ -18,16 +18,15 @@ from PIL import Image, ImageOps
 import aiohttp
 
 from homeassistant.components import media_source
-from homeassistant.components.media_player.browse_media import async_process_play_media_url
 from homeassistant.helpers.selector import MediaSelector
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_COMPONENT_LOADED, Platform, CONF_HOST, CONF_NAME
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er, issue_registry as ir
-from homeassistant.helpers.service import async_extract_config_entry_ids
+from homeassistant.helpers.service import async_extract_config_entry_ids, async_register_admin_service
 from homeassistant.helpers.storage import Store
 import homeassistant.helpers.config_validation as cv
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
 
 from .coordinator import EinkCanvasDeviceInfoCoordinator, STORAGE_KEY_PREFIX, STORAGE_VERSION
@@ -35,7 +34,9 @@ from .coordinator import EinkCanvasDeviceInfoCoordinator, STORAGE_KEY_PREFIX, ST
 from .api_client import EinkCanvasApiClient
 from .schema import vol
 from .library import FrameLibrary
+from .media_input import MAX_FRAME_PIXELS, MAX_IMAGE_BYTES, download_image, open_image, read_resolved_image
 from .const import (
+    is_path_segment,
     DOMAIN,
     DEFAULT_NAME,
     CONF_MAC_ADDRESS,
@@ -327,15 +328,14 @@ async def _get_entries_from_service_call(
 ) -> list[EinkCanvasConfigEntry]:
     all_entries = hass.config_entries.async_loaded_entries(DOMAIN)
     if not call.data.keys() & {ATTR_ENTITY_ID, ATTR_DEVICE_ID, "area_id", "floor_id", "label_id"}:
-        if not all_entries:
-            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_frames")
-        if len(all_entries) > 1:
-            _LOGGER.warning(
-                "No target specified for service %s; applying to all %d devices",
-                call.service,
-                len(all_entries),
-            )
-        return all_entries
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="target_frame")
+    names = [call.data[k] for k in ("gallery", "filename") if k in call.data]
+    images = call.data.get("images", [])
+    for image in images if isinstance(images, list) else [images]:
+        if isinstance(image, dict) and "filename" in image:
+            names.append(image["filename"])
+    if not all(is_path_segment(name) for name in names):
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="invalid_name")
 
     entry_ids = await async_extract_config_entry_ids(call)
     entries = [entry for entry in all_entries if entry.entry_id in entry_ids]
@@ -391,8 +391,8 @@ def _looks_like_url(text: str) -> bool:
 def _decode_base64_image_bytes(value: Any) -> bytes:
     """Decode base64 that may include whitespace, missing padding, urlsafe alphabet or a data: URI."""
     text = ("" if value is None else str(value)).strip()
-    if not text:
-        raise ValueError("empty image_data")
+    if not text or len(text) > 2 * MAX_IMAGE_BYTES:
+        raise ValueError("Invalid image data")
 
     if text.startswith("data:") and "," in text:
         text = text.split(",", 1)[1]
@@ -458,20 +458,7 @@ def _cover_image(
             (target_width, target_height), Image.Resampling.LANCZOS,
             box=(left, top, left + width, top + height),
         )
-    image_aspect = image.width / image.height
-    target_aspect = target_width / target_height
-
-    if image_aspect > target_aspect:
-        scaled_height = target_height
-        scaled_width = int(target_height * image_aspect)
-    else:
-        scaled_width = target_width
-        scaled_height = int(target_width / image_aspect)
-
-    scaled = image.resize((scaled_width, scaled_height), Image.Resampling.LANCZOS)
-    x_offset = (scaled_width - target_width) // 2
-    y_offset = (scaled_height - target_height) // 2
-    return scaled.crop((x_offset, y_offset, x_offset + target_width, y_offset + target_height))
+    return ImageOps.fit(image, (target_width, target_height), method=Image.Resampling.LANCZOS)
 
 
 def _contain_image(
@@ -486,10 +473,10 @@ def _contain_image(
 
     if image_aspect > target_aspect:
         scaled_width = target_width
-        scaled_height = int(target_width / image_aspect)
+        scaled_height = max(1, int(target_width / image_aspect))
     else:
         scaled_height = target_height
-        scaled_width = int(target_height * image_aspect)
+        scaled_width = max(1, int(target_height * image_aspect))
 
     scaled = image.resize((scaled_width, scaled_height), Image.Resampling.LANCZOS)
     background = Image.new("RGB", (target_width, target_height), bg_color)
@@ -539,7 +526,7 @@ def _portrait_resolution(device_info: dict[str, Any] | None) -> tuple[int, int]:
     info = device_info or {}
     try:
         width, height = int(info["width"]), int(info["height"])
-        if width > 0 and height > 0 and (Image.MAX_IMAGE_PIXELS is None or width * height <= Image.MAX_IMAGE_PIXELS):
+        if width > 0 and height > 0 and width * height <= MAX_FRAME_PIXELS:
             return min(width, height), max(width, height)
     except (KeyError, TypeError, ValueError, OverflowError):
         pass
@@ -591,29 +578,19 @@ async def _to_jpeg_bytes(
     contain_color = entry.options.get(CONF_CONTAIN_COLOR, DEFAULT_CONTAIN_COLOR)
 
     def _work() -> bytes:
-        try:
-            image: Image.Image = Image.open(BytesIO(raw))
-        except Exception as err:
-            head = raw[:32]
-            head_hex = head.hex()
-            raise ValueError(
-                f"Input is not a supported image (len={len(raw)}, head_hex={head_hex}). "
-                "Provide base64 of an actual PNG/JPEG/WebP/etc., or use upload_dithered_image_data for raw data."
-            ) from err
-        if apply_exif_orientation:
-            image = ImageOps.exif_transpose(image)
-        image = _convert_to_rgb(image)
-        if process:
-            image = _process_with_orientation(
-                image,
-                screen_width,
-                screen_height,
-                orientation,
-                fill_mode,
-                contain_color,
-                crop,
-            )
-        return _encode_upload_jpeg(image)
+        with open_image(raw) as original:
+            image = _convert_to_rgb(ImageOps.exif_transpose(original) if apply_exif_orientation else original)
+            if process:
+                image = _process_with_orientation(
+                    image,
+                    screen_width,
+                    screen_height,
+                    orientation,
+                    fill_mode,
+                    contain_color,
+                    crop,
+                )
+            return _encode_upload_jpeg(image)
 
     return await hass.async_add_executor_job(_work)
 
@@ -629,19 +606,10 @@ def _register_services(hass: HomeAssistant) -> None:
     # Per-entry helper functions
     # ---------------------------------------------------------------------------
 
-    async def _download_bytes(hass: HomeAssistant, url: str) -> bytes:
-        """Download bytes from a URL."""
-        session = async_get_clientsession(hass)
-        async with asyncio.timeout(30):
-            async with session.get(url, allow_redirects=True) as resp:
-                if resp.status != 200:
-                    raise ValueError(f"download failed ({resp.status})")
-                return await resp.read()
-
     async def _resolve_raw_image_bytes_from_service_field(hass: HomeAssistant, value: Any) -> bytes:
         """Resolve raw image bytes from service field."""
         if isinstance(value, str) and _looks_like_url(value):
-            return await _download_bytes(hass, value)
+            return await download_image(hass, value)
 
         raw = _decode_base64_image_bytes(value)
 
@@ -651,7 +619,7 @@ def _register_services(hass: HomeAssistant) -> None:
             return raw
 
         if _looks_like_url(as_text):
-            return await _download_bytes(hass, as_text)
+            return await download_image(hass, as_text)
 
         return raw
 
@@ -673,9 +641,12 @@ def _register_services(hass: HomeAssistant) -> None:
     async def upload_photo(entries: list[EinkCanvasConfigEntry], call: ServiceCall, raw: bytes, filename: str) -> None:
         async def upload(entry: EinkCanvasConfigEntry) -> None:
             screen_w, screen_h = await _get_screen_resolution(hass, entry)
-            jpeg = await _to_jpeg_bytes(
-                hass, entry, raw, process=call.data["process"], screen_width=screen_w, screen_height=screen_h,
-            )
+            try:
+                jpeg = await _to_jpeg_bytes(
+                    hass, entry, raw, process=call.data["process"], screen_width=screen_w, screen_height=screen_h,
+                )
+            except (ValueError, OSError, Image.DecompressionBombError):
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="read_image") from None
             library = entry.runtime_data.library
             if library is None or not await library.async_upload_image(
                 jpeg, _sanitize_filename(filename), gallery=call.data["gallery"], show_now=call.data["show_now"],
@@ -697,23 +668,21 @@ def _register_services(hass: HomeAssistant) -> None:
                         raw = image.content
                     else:
                         resolved = await media_source.async_resolve_media(hass, source_id, None)
-                        if resolved.path is not None:
-                            raw = await hass.async_add_executor_job(resolved.path.read_bytes)
-                        else:
-                            url = async_process_play_media_url(hass, resolved.url)
-                            raw = await _download_bytes(hass, url)
+                        raw = await read_resolved_image(hass, resolved, source_id)
                 elif _looks_like_url(source_id):
-                    raw = await _download_bytes(hass, source_id)
+                    raw = await download_image(hass, source_id)
                 else:
                     raise ServiceValidationError(translation_domain=DOMAIN, translation_key="image_source")
             elif "url" in call.data:
                 source_id = call.data["url"]
                 title = None
-                raw = await _download_bytes(hass, source_id)
+                raw = await download_image(hass, source_id)
             else:
                 raise ServiceValidationError(translation_domain=DOMAIN, translation_key="select_image")
-        except (aiohttp.ClientError, OSError, ValueError) as err:
-            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="read_image") from err
+        except ServiceValidationError:
+            raise
+        except Exception:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="read_image") from None
         filename = call.data.get("filename") or title or _derive_filename_from_url(source_id)
         await upload_photo(entries, call, raw, filename)
 
@@ -760,12 +729,14 @@ def _register_services(hass: HomeAssistant) -> None:
 
                     safe_item_filename = _sanitize_filename(str(item_filename))
                     if safe_item_filename != item_filename:
-                        _LOGGER.warning(f"upload_images_multi: filename sanitized: '{item_filename}' -> '{safe_item_filename}'")
+                        _LOGGER.debug("Normalized batch upload filename")
 
                     if item_url:
-                        raw = await _download_bytes(hass, str(item_url))
+                        raw = await download_image(hass, str(item_url))
                     elif image_data_b64:
                         normalized = "".join(str(image_data_b64).split())
+                        if len(normalized) > 2 * MAX_IMAGE_BYTES:
+                            raise ValueError("Image too large")
                         raw = base64.b64decode(normalized, validate=True)
                     else:
                         skipped += 1
@@ -774,10 +745,9 @@ def _register_services(hass: HomeAssistant) -> None:
 
                     jpeg = await _to_jpeg_bytes(hass, entry, raw, process=process, screen_width=screen_w, screen_height=screen_h)
                     prepared.append((safe_item_filename, jpeg))
-                except Exception as err:
+                except Exception:
                     skipped += 1
-                    _LOGGER.exception("upload_images_multi: failed to prepare item #%s: %s", idx, err)
-                    _LOGGER.warning(f"upload_images_multi: failed to prepare item #{idx}: {err}")
+                    _LOGGER.warning("Could not prepare batch image #%s", idx)
 
             if not prepared:
                 raise ServiceValidationError(translation_domain=DOMAIN, translation_key="empty_batch")
@@ -798,19 +768,21 @@ def _register_services(hass: HomeAssistant) -> None:
         entries = await _get_entries_from_service_call(hass, call)
         try:
             raw = await _resolve_raw_image_bytes_from_service_field(hass, call.data["image_data"])
-        except (aiohttp.ClientError, OSError, ValueError) as err:
-            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="image_data") from err
+        except (aiohttp.ClientError, OSError, ValueError):
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="read_image") from None
         filename = call.data.get("filename") or f"ha_{int(datetime.now().timestamp() * 1000)}.jpg"
         await upload_photo(entries, call, raw, filename)
 
     async def handle_upload_dithered_image_data(call: ServiceCall) -> None:
         entries = await _get_entries_from_service_call(hass, call)
         try:
+            if len(call.data["dithered_image_data"]) > 2 * MAX_IMAGE_BYTES:
+                raise ValueError("Frame data too large")
             raw = base64.b64decode("".join(call.data["dithered_image_data"].split()), validate=True)
         except ValueError as err:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="frame_data") from err
 
-        if not raw:
+        if not raw or len(raw) > MAX_IMAGE_BYTES:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="frame_data")
 
         async def upload(entry: EinkCanvasConfigEntry) -> None:
@@ -890,8 +862,8 @@ def _register_services(hass: HomeAssistant) -> None:
     for service_name, handler, schema in services:
         # Use ALLOW_EXTRA so that Home Assistant's automatic entity_id/device_id
         # fields (injected when using `target` in services.yaml) are accepted.
-        hass.services.async_register(
-            DOMAIN,
+        async_register_admin_service(
+            hass, DOMAIN,
             service_name,
             handler,
             schema=vol.Schema(schema, extra=vol.ALLOW_EXTRA),

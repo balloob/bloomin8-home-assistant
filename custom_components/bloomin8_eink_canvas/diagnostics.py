@@ -11,7 +11,7 @@ from homeassistant.helpers.device_registry import DeviceEntry
 
 from . import EinkCanvasConfigEntry
 from .api_client import EinkCanvasApiClient, keep_awake_during_sync
-from .library import is_path_segment
+from .const import is_path_segment
 
 
 # Home Assistant builds the diagnostics JSON in memory.

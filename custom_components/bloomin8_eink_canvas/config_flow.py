@@ -39,7 +39,6 @@ from .const import (
     CONTAIN_COLORS,
     ERROR_CANNOT_CONNECT,
     BLE_MANUFACTURER_ID,
-    BLE_SERVICE_UUIDS,
 )
 
 MANUAL_NETWORK = "__bloomin8_enter_wifi_network_manually__"  # Longer than a 32-byte SSID.
@@ -63,21 +62,8 @@ class _DiscoveredCandidate:
 
 
 def _is_probably_bloomin8(service_info: bluetooth.BluetoothServiceInfoBleak) -> bool:
-    """Best-effort check if a discovered BLE device looks like a Bloomin8 Canvas."""
-    # Prefer stable identifiers from the advertisement payload.
-    manufacturer_data = getattr(service_info, "manufacturer_data", None) or {}
-    payload = manufacturer_data.get(BLE_MANUFACTURER_ID, b"")
-    if payload[6:10] == b"BATT":
-        return True
-
-    uuids = {u.lower() for u in (service_info.service_uuids or [])}
-    if any(candidate.lower() in uuids for candidate in BLE_SERVICE_UUIDS):
-        return True
-
-    # Very conservative fallback: some devices may not advertise service UUIDs
-    # reliably, but typically include a brand prefix in the name.
-    name = (service_info.name or "").strip().lower()
-    return name.startswith("bloomin8")
+    payload = service_info.manufacturer_data.get(BLE_MANUFACTURER_ID, b"")
+    return payload[6:10] == b"BATT"
 
 
 async def _read_frame(hass: HomeAssistant, host: str) -> _DiscoveredCandidate | None:
@@ -288,7 +274,7 @@ class EinkDisplayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
         schema = vol.Schema(fields)
         return self.async_show_form(
-            step_id="wifi", errors=errors,
+            step_id="wifi", errors=errors, description_placeholders={"address": self._ble_address or ""},
             data_schema=self.add_suggested_values_to_schema(
                 schema, suggested
             ),

@@ -7,6 +7,15 @@ from typing import Any
 from datetime import time
 
 
+MAX_FRAME_TIME = 0xFFFFFFFF
+
+
+def clamp_durations(playlist: dict[str, Any]) -> None:
+    for row in playlist.get("list", []):
+        if isinstance(row, dict) and type(duration := row.get("duration")) is int and duration > MAX_FRAME_TIME:
+            row["duration"] = MAX_FRAME_TIME
+
+
 def position_at(playlist: dict[str, Any], index: int, deadline: int, now: int) -> tuple[int, int] | None:
     """Return the current item and its next deadline, including after time offline."""
     items = playlist.get("list", [])

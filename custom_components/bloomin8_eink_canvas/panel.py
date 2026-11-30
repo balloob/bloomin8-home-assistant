@@ -22,6 +22,8 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util.hass_dict import HassKey
 
 from . import EinkCanvasConfigEntry, RuntimeData, _sanitize_filename, _portrait_resolution, _to_jpeg_bytes
+from .playlist_timing import MAX_FRAME_TIME
+from .media_input import MAX_IMAGE_BYTES
 from .const import (
     CONF_CONTAIN_COLOR,
     CONF_FILL_MODE,
@@ -31,8 +33,9 @@ from .const import (
     DEFAULT_ORIENTATION,
     DOMAIN,
     FILL_MODE_COVER,
+    is_path_segment,
 )
-from .library import PREVIEW_MEDIA_TYPE, FrameLibrary, is_path_segment
+from .library import PREVIEW_MEDIA_TYPE, FrameLibrary
 
 _PANEL_PATH = "bloomin8"
 _ASSET_URL = f"/{DOMAIN}_panel"
@@ -65,7 +68,7 @@ _PLAYLIST = vol.Any(
         vol.Required("list"): [
             {
                 vol.Required("name"): _IMAGE_PATH,
-                vol.Required("duration"): vol.All(int, vol.Range(min=0)),
+                vol.Required("duration"): vol.All(int, vol.Range(min=0, max=MAX_FRAME_TIME)),
             }
         ],
     },
@@ -436,7 +439,9 @@ class PanelImageUploadView(HomeAssistantView):
         image = form.get("image")
         if not isinstance(image, FileField):
             raise web.HTTPBadRequest(text="Choose an image file to upload.")
-        raw = await hass.async_add_executor_job(image.file.read)
+        raw = await hass.async_add_executor_job(image.file.read, MAX_IMAGE_BYTES + 1)
+        if len(raw) > MAX_IMAGE_BYTES:
+            raise web.HTTPRequestEntityTooLarge(max_size=MAX_IMAGE_BYTES, actual_size=len(raw))
         if not raw:
             raise web.HTTPBadRequest(text="The selected file was empty. Save a copy to your device and select it again.")
         framing = form.get("framing", "default")

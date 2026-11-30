@@ -8,7 +8,7 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any, TypeGuard
+from typing import Any
 
 from PIL import Image
 
@@ -17,21 +17,13 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 
 from .api_client import EinkCanvasApiClient, keep_awake_during_sync
-from .const import DOMAIN
+from .const import DOMAIN, is_path_segment
+from .media_input import open_image
 
 _LOGGER = logging.getLogger(__name__)
 PREVIEW_MEDIA_TYPE = "bloomin8-preview"
 _PAGE_SIZE = 100
 _PREVIEW_BATCH_SIZE = 3
-
-
-def is_path_segment(value: object) -> TypeGuard[str]:
-    return (
-        isinstance(value, str)
-        and bool(value)
-        and value not in (".", "..")
-        and not any(char in value for char in "/\\%?#\x00")
-    )
 
 
 class FrameLibrary:
@@ -112,7 +104,7 @@ class FrameLibrary:
                 preview.unlink(missing_ok=True)
 
     def _write_preview(self, raw: bytes) -> str:
-        with Image.open(BytesIO(raw)) as image:
+        with open_image(raw) as image:
             image.thumbnail((480, 480), Image.Resampling.LANCZOS)
             output = BytesIO()
             image.convert("RGB").save(output, format="JPEG", quality=82)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+import json
 import logging
 import re
 
@@ -16,6 +17,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import EinkCanvasConfigEntry
 from .const import DOMAIN
+from .media_input import read_bounded
 
 SCAN_INTERVAL = timedelta(days=1)
 _BUCKET = "https://firebasestorage.googleapis.com/v0/b/bloomin8-release.appspot.com/o"
@@ -28,7 +30,7 @@ _SCREEN_TRACK = {
     "EL133UF3": "133C5",
     "EL285TW2": "285",
 }
-_VERSION = r"(\d+\.\d+\.\d+)"
+_VERSION = r"(\d{1,9}\.\d{1,9}\.\d{1,9})"
 _RELEASE = {
     "073": re.compile(_VERSION + r"_b\d+\.bin"),
     "100": re.compile(r"bloomin8_10_ota_" + _VERSION + r"\.zip"),
@@ -87,20 +89,33 @@ class FrameFirmware(UpdateEntity):
         prefix = f"eink_frame_ota/{self._track}/"
         params = {"prefix": prefix}
         releases = []
+        tokens: set[str] = set()
         try:
             async with asyncio.timeout(20):
                 while True:
-                    async with session.get(_BUCKET, params=params) as response:
+                    async with session.get(
+                        _BUCKET, params=params, allow_redirects=False, auto_decompress=False,
+                        headers={"Accept-Encoding": "identity"},
+                    ) as response:
                         response.raise_for_status()
-                        page = await response.json()
+                        if response.status != 200:
+                            raise ValueError("Unexpected catalog status")
+                        page = json.loads(await read_bounded(response))
+                    if not isinstance(page, dict) or not isinstance(page.get("items", []), list):
+                        raise ValueError("Invalid firmware catalog")
                     for obj in page.get("items", []):
-                        name = obj["name"]
+                        if not isinstance(obj, dict) or not isinstance(name := obj.get("name"), str):
+                            continue
                         if name.startswith(prefix) and (match := _RELEASE[self._track].fullmatch(name[len(prefix):])):
                             releases.append(match[1])
                     if "nextPageToken" not in page:
                         break
-                    params["pageToken"] = page["nextPageToken"]
-        except (aiohttp.ClientError, TimeoutError, ValueError, KeyError) as err:
+                    token = page["nextPageToken"]
+                    if not isinstance(token, str) or not token or token in tokens:
+                        raise ValueError("Invalid catalog page token")
+                    tokens.add(token)
+                    params["pageToken"] = token
+        except (aiohttp.ClientError, TimeoutError, ValueError, RecursionError) as err:
             if self._attr_available:
                 _LOGGER.warning("Firmware catalog unavailable: %s", err)
             self._attr_available = False

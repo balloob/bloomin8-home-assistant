@@ -1,3 +1,5 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from base64 import b64encode
 from io import BytesIO
 from unittest import IsolatedAsyncioTestCase
@@ -6,19 +8,21 @@ from unittest.mock import AsyncMock, Mock, patch
 from PIL import Image
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
+from http_fixtures import set_body
 from custom_components import bloomin8_eink_canvas as integration
 
 
 class ActionTests(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.hass = Mock(async_add_executor_job=AsyncMock(side_effect=lambda fn, *args: fn(*args)))
+        self.hass.async_run_hass_job.side_effect = lambda job, call: job.target(call)
         self.hass.config.components = set()
-        self.resolve_targets = self.enterContext(patch.object(integration, "async_extract_config_entry_ids", return_value=set()))
+        self.resolve_targets = self.enterContext(patch.object(integration, "async_extract_config_entry_ids", return_value={"one", "two"}))
         self.hass.config_entries.async_loaded_entries.return_value = []
         with patch("custom_components.bloomin8_eink_canvas.panel.async_setup_panel"):
             self.assertTrue(await integration.async_setup(self.hass, {}))
         self.actions = {
-            call.args[1]: (call.args[2], call.kwargs["schema"])
+            call.args[1]: (call.args[2], call.args[3])
             for call in self.hass.services.async_register.call_args_list
         }
         self.entry = Mock(entry_id="one", title="Living Room", options={})
@@ -33,12 +37,14 @@ class ActionTests(IsolatedAsyncioTestCase):
 
     async def invoke(self, name, **data):
         handler, schema = self.actions[name]
-        await handler(Mock(data=schema(data), hass=self.hass))
+        if not data.keys() & {"area_id", "device_id", "entity_id"}:
+            data["device_id"] = ["one", "two"]
+        await handler(Mock(data=schema(data), hass=self.hass, context=Mock(user_id=None)))
 
     async def test_unloaded_actions_report_error_and_survive_unload(self):
         with self.assertRaises(ServiceValidationError) as raised:
             await self.invoke("delete_image", filename="a.jpg")
-        self.assertEqual(raised.exception.translation_key, "no_frames")
+        self.assertEqual(raised.exception.translation_key, "target_frame")
         self.hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
         with patch("custom_components.bloomin8_eink_canvas.panel.async_hide_panel") as hide:
             self.assertTrue(await integration.async_unload_entry(self.hass, self.entry))
@@ -134,9 +140,9 @@ class ActionTests(IsolatedAsyncioTestCase):
 
     async def test_media_sources_urls_and_download_errors(self):
         self.hass.config_entries.async_loaded_entries.return_value = [self.entry]
-        session = self.enterContext(patch.object(integration, "async_get_clientsession")).return_value
+        session = self.enterContext(patch("custom_components.bloomin8_eink_canvas.media_input.async_get_clientsession")).return_value
         resp = AsyncMock(status=200)
-        resp.read.return_value = self.png
+        set_body(resp, self.png)
         session.get.return_value.__aenter__.return_value = resp
         url = "https://example.org/photo"
         await self.invoke("upload_image_url", url=url)
@@ -153,23 +159,20 @@ class ActionTests(IsolatedAsyncioTestCase):
         await self.invoke("upload_image_url", media=media)
         resolve.assert_not_awaited()
         snapshot.return_value = None
-        path = Mock()
-        path.read_bytes.return_value = self.png
+        path = Path(self.enterContext(TemporaryDirectory())) / "photo.png"
+        path.write_bytes(self.png)
         resolve.return_value = Mock(path=path)
         await self.invoke("upload_image_url", media=media)
-        path.read_bytes.assert_called_once()
         resolve.return_value = Mock(path=None, url=url)
-        with patch.object(integration, "async_process_play_media_url", return_value=url):
-            await self.invoke("upload_image_url", media=media)
+        await self.invoke("upload_image_url", media=media)
         await self.invoke("upload_images_multi", images=[{"url": url + ".png"}])
         resp.status = 404
         for action, data, error in [
             ("upload_image_url", {"url": url}, "read_image"),
             ("upload_image_url", {}, "select_image"),
             ("upload_image_url", {"media": {**media, "media_content_id": "invalid"}}, "image_source"),
-            ("upload_image_data", {"image_data": "0"}, "image_data"),
+            ("upload_image_data", {"image_data": "0"}, "read_image"),
             ("upload_images_multi", {"images": [{"url": url}]}, "empty_batch"),
-            ("delete_image", {"filename": "a.jpg", "entity_id": []}, "target_frame"),
         ]:
             with self.subTest(action=action, error=error), self.assertRaises(HomeAssistantError) as raised:
                 await self.invoke(action, **data)
@@ -223,3 +226,26 @@ class ActionTests(IsolatedAsyncioTestCase):
             clear.assert_not_called()
             listener(Mock(data={"component": "bluetooth"}))
             clear.assert_called_once_with(self.hass, integration.DOMAIN, "bluetooth_missing")
+
+    async def test_upload_and_delete_require_admin_target_and_valid_names(self):
+        from homeassistant.exceptions import Unauthorized
+
+        self.hass.config_entries.async_loaded_entries.return_value = [self.entry]
+        self.hass.auth.async_get_user = AsyncMock(return_value=Mock(is_admin=False))
+        for handler, _ in self.actions.values():
+            with self.assertRaises(Unauthorized):
+                await handler(Mock(context=Mock(user_id="user")))
+        self.resolve_targets.assert_not_awaited()
+        for name, field in [
+            ("upload_image_url", {"url": "https://example.org/photo", "gallery": "../Trips"}),
+            ("upload_image_data", {"image_data": self.encoded, "filename": "dir/name"}),
+            ("upload_dithered_image_data", {"dithered_image_data": self.encoded, "filename": ".."}),
+            ("upload_images_multi", {"images": [{"filename": "one%2ftwo", "image_data": self.encoded}]}),
+            ("delete_image", {"filename": "bad\nname"}),
+        ]:
+            handler, schema = self.actions[name]
+            for data, error in [(field, "target_frame"), ({"device_id": "one", **field}, "invalid_name")]:
+                with self.subTest(action=name, error=error), self.assertRaises(ServiceValidationError) as raised:
+                    await handler(Mock(context=Mock(user_id=None), data=schema(data)))
+                self.assertEqual(raised.exception.translation_key, error)
+        self.resolve_targets.assert_not_awaited()
