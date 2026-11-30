@@ -518,7 +518,6 @@ fieldset { margin: 0; padding: 0; border: none; min-width: 0; }
   .playlist-covers { grid-auto-flow: row; grid-template-columns: minmax(0, 1fr); padding: 0; }
 }
 
-.library-dialog[data-view="ripples"],
 .library-dialog[data-view="battery"],
 .library-dialog[data-view="manage-galleries"] {
   inset: 0;
@@ -529,26 +528,30 @@ fieldset { margin: 0; padding: 0; border: none; min-width: 0; }
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) * 1.4);
 }
-.ripple-manager { display: flex; flex-direction: column; gap: 14px; max-height: calc(100dvh - 72px); }
-.ripple-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.ripple-manager .dialog-heading, .ripple-manager .actions { flex-shrink: 0; }
-.ripple-caption { display: grid; gap: 2px; font-weight: 550; }
-.ripple-caption small, .preset-catalog p { color: var(--muted-foreground); font-size: 12px; font-weight: 400; }
-.preset-catalog { margin-top: 14px; }
-.preset-catalog summary { cursor: pointer; font-weight: 600; }
-.preset-catalog[open] summary { margin-bottom: 8px; }
+.ripple-manager { min-height: 100dvh; padding-top: 0; }
+.ripple-toolbar { position: sticky; top: 0; z-index: 2; display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 12px 0; background: var(--background); }
+.ripple-toolbar h1 { font-size: 22px; }
+.ripple-toolbar h1:focus { outline: none; }
+.ripple-columns { display: grid; gap: 16px; align-items: start; }
+@media (min-width: 800px) {
+  .ripple-columns { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); }
+}
+.ripple-columns h2 { font-size: 17px; }
+.ripple-columns h2 + .ripple-list { margin-top: 12px; }
+.ripple-caption { display: grid; flex: 1; min-width: 0; gap: 2px; font-weight: 550; overflow-wrap: anywhere; }
+.ripple-caption small, .preset-catalog p, .ripple-preview p { color: var(--muted-foreground); font-size: 12px; font-weight: 400; }
 .preset-catalog p { margin-bottom: 8px; }
 .preset-catalog a { color: var(--foreground); }
-.preset-catalog .ripple-row { padding-block: 5px; justify-content: space-between; gap: 8px; }
-.preset-catalog .button { min-height: 30px; }
 .ripple-list { border: 1px solid var(--border); border-radius: var(--radius); }
-.ripple-row { display: flex; align-items: center; padding: 0 6px 0 12px; min-height: 44px; }
-.ripple-row + .ripple-row { border-top: 1px solid var(--border); }
-.ripple-row label { flex: 1; display: flex; align-items: center; gap: 9px; align-self: stretch; color: var(--foreground); overflow-wrap: anywhere; cursor: pointer; }
+.ripple-row { display: flex; align-items: center; gap: 5px; padding: 6px 8px; min-height: 46px; }
+.ripple-item + .ripple-item { border-top: 1px solid var(--border); }
+.ripple-row .button:not(.button-icon) { min-height: 30px; padding-inline: 8px; }
+.ripple-row label { min-width: 0; flex: 1; display: flex; align-items: center; gap: 9px; color: var(--foreground); cursor: pointer; }
 .ripple-row input { flex: none; width: 16px; height: 16px; min-height: 0; margin: 0; accent-color: var(--primary); }
 .ripple-delete { color: var(--muted-foreground); }
 .ripple-delete:hover { color: var(--destructive); }
-.ripple-manager .actions { justify-content: space-between; }
+.ripple-preview { padding: 0 8px 8px; }
+.ripple-preview img { display: block; width: 176px; max-width: 100%; height: auto; aspect-ratio: 176 / 249; border-radius: var(--radius); }
 .gallery-field { display: grid; gap: 4px; margin-top: 10px; }
 .manage-gallery-form .actions { justify-content: flex-end; margin-top: 12px; }
 

@@ -61,6 +61,8 @@ class Bloomin8LibraryPanel extends LitElement {
     _galleries: { state: true },
     _gallery: { state: true },
     _ripples: { state: true },
+    _ripplePreview: { state: true },
+    _ripplePreviewFailed: { state: true },
     _rippleChoice: { state: true },
     _managedGallery: { state: true },
     _libraryImages: { state: true },
@@ -222,6 +224,12 @@ class Bloomin8LibraryPanel extends LitElement {
 
   _backFromSection() {
     if (this._busy) return;
+    if (this._section === "ripples") {
+      this._section = undefined;
+      this._error = "";
+      this.updateComplete.then(() => this.renderRoot.querySelector(".library-actions summary")?.focus());
+      return;
+    }
     if (this._adding) {
       if (!this._pickerChanges.size || window.confirm("Discard photo selection?")) this._closePicker();
     } else if (this._playlistRemoval) {
@@ -236,12 +244,7 @@ class Bloomin8LibraryPanel extends LitElement {
     } else {
       this.renderRoot.querySelector(".library-dialog").close();
       const managingGalleries = this._section === "manage-galleries";
-      const managingRipples = this._section === "ripples";
       this._section = undefined;
-      if (managingRipples) {
-        this._error = "";
-        return;
-      }
       this._playlist = undefined;
       if (managingGalleries) return;
       this._run(() => Promise.all([this._loadPlaylists(), this._loadAllPhotos()]));
@@ -870,10 +873,10 @@ class Bloomin8LibraryPanel extends LitElement {
     if (!this.isConnected || this._historyReturning) return;
     const { history, location } = this._navigationWindow;
     if (location.pathname !== this._navigationPath) return;
-    const open = this.renderRoot.querySelector("dialog[open]");
+    const open = this._section === "ripples" || this.renderRoot.querySelector("dialog[open]");
     const marked = history.state?.[DIALOG_HISTORY_KEY];
     if (open && !marked) {
-      // One history entry keeps Back inside the panel while a dialog is open.
+      // One history entry keeps Back inside the Library during frame management.
       history.pushState({ ...history.state, [DIALOG_HISTORY_KEY]: true }, "");
     } else if (!open && marked) {
       this._historyReturning = true;
@@ -887,7 +890,7 @@ class Bloomin8LibraryPanel extends LitElement {
     const { history, location } = this._navigationWindow;
     if (location.pathname !== this._navigationPath) return;
     if (history.state?.[DIALOG_HISTORY_KEY]) {
-      if (!this.renderRoot.querySelector("dialog[open]")) {
+      if (this._section !== "ripples" && !this.renderRoot.querySelector("dialog[open]")) {
         const state = { ...history.state };
         delete state[DIALOG_HISTORY_KEY];
         history.replaceState(state, "");
@@ -943,7 +946,7 @@ class Bloomin8LibraryPanel extends LitElement {
   }
 
   render() {
-    const page = this._syncing ? html`
+    const page = this._section === "ripples" ? this._renderRipples() : this._syncing ? html`
       <main class="synchronizing">
         <div role="status">
           <span class="spinner" aria-hidden="true"></span>
@@ -972,6 +975,14 @@ class Bloomin8LibraryPanel extends LitElement {
                   }}>Battery optimizations…</button>
                   <button type="button" class="button button-ghost" ?disabled=${this._busy} @click=${(event) => {
                     event.currentTarget.closest("details").open = false;
+                    this._ripples = undefined;
+                    this._ripplePreview = undefined;
+                    this._openSection("ripples");
+                    this.updateComplete.then(() => this.renderRoot.querySelector("#ripple-title")?.focus());
+                    this._changeRipple("list");
+                  }}>Manage ripple effects…</button>
+                  <button type="button" class="button button-ghost" ?disabled=${this._busy} @click=${(event) => {
+                    event.currentTarget.closest("details").open = false;
                     this._error = "";
                     this._uploadDraft = { framing: "dithered" };
                     this.updateComplete.then(() => {
@@ -979,12 +990,6 @@ class Bloomin8LibraryPanel extends LitElement {
                       this._syncDialogHistory();
                     });
                   }}>Show pre-dithered file…</button>
-                  <button type="button" class="button button-ghost" ?disabled=${this._busy} @click=${(event) => {
-                    event.currentTarget.closest("details").open = false;
-                    this._ripples = undefined;
-                    this._openSection("ripples");
-                    this._changeRipple("list");
-                  }}>Manage ripple effects…</button>
                   <button type="button" class="button button-ghost" ?disabled=${this._busy} @click=${(event) => {
                     event.currentTarget.closest("details").open = false;
                     this._refresh();
@@ -1022,7 +1027,6 @@ class Bloomin8LibraryPanel extends LitElement {
   }
 
   _renderSection() {
-    if (this._section === "ripples") return this._renderRipples();
     if (this._section === "battery") return this._renderBatteryOptions();
     if (this._section === "manage-galleries") return this._renderGalleryManager();
     if (this._adding) return this._renderPicker();
@@ -1148,6 +1152,27 @@ class Bloomin8LibraryPanel extends LitElement {
     }, this.renderRoot.getElementById("add-ripple"));
   }
 
+  _ripplePreviewButton(key, title) {
+    const open = this._ripplePreview === key;
+    return html`<button type="button" class="button" aria-expanded=${String(open)}
+      aria-label=${`${open ? "Hide" : "Show"} preview for ${title}`}
+      @click=${() => {
+        this._ripplePreview = open ? undefined : key;
+        this._ripplePreviewFailed = false;
+      }}>${open ? "Hide preview" : "Preview"}</button>`;
+  }
+
+  _renderRipplePreview(key, preset) {
+    if (this._ripplePreview !== key) return nothing;
+    return html`<div class="ripple-preview">
+      ${preset && !this._ripplePreviewFailed
+        ? html`<img src=${new URL(`./ripple-previews/${encodeURIComponent(preset)}.webp`, import.meta.url).href}
+            alt=${`${preset.replaceAll("_", " ")} ripple animation`}
+            @error=${() => { if (this._ripplePreview === key) this._ripplePreviewFailed = true; }}>`
+        : html`<p role="status">No preview available.</p>`}
+    </div>`;
+  }
+
   _renderRipples() {
     const state = this._ripples;
     const catalog = state?.catalog;
@@ -1156,23 +1181,36 @@ class Bloomin8LibraryPanel extends LitElement {
       options.push({ name: state.current, removable: false });
     }
     return html`
-      <section class="ripple-manager">
-        ${this._dialogHeading("Manage ripple effects")}
-        ${state ? html`
-          <div class="ripple-scroll">
+      <main class="ripple-manager" aria-labelledby="ripple-title">
+        <header class="ripple-toolbar">
+          <div class="dialog-heading">
+            <button type="button" class="button button-icon" aria-label="Back to Library" ?disabled=${this._busy}
+              @click=${this._backFromSection}>←</button>
+            <h1 id="ripple-title" tabindex="-1">Ripple effects</h1>
+          </div>
+          ${state ? html`<button type="button" class="button button-primary" ?disabled=${this._busy || this._rippleChoice === state.current}
+            @click=${(event) => this._changeRipple("activate", this._rippleChoice, event.currentTarget)}>Save active</button>` : nothing}
+        </header>
+        ${this._renderStatus()}
+        ${state ? html`<div class="ripple-columns">
+          <section>
+            <h2>Installed effects</h2>
             <div class="ripple-list" role="radiogroup" aria-label="Active ripple effect">
               ${options.map(({ name, builtin, removable }) => {
                 const preset = catalog && Object.hasOwn(catalog.names, name) ? catalog.names[name] : undefined;
                 const author = builtin || name === "Logo_Ripple" ? "BLOOMIN8" : preset ? catalog.author : undefined;
-                return html`
+                const title = preset ? preset.replaceAll("_", " ") : name ?? "Off";
+                const key = `installed:${name}`;
+                return html`<div class="ripple-item">
                   <div class="ripple-row">
                     <label>
                       <input type="radio" name="ripple" .checked=${this._rippleChoice === name} ?disabled=${this._busy}
                         @change=${() => { this._rippleChoice = name; }}>
-                      <span class="ripple-caption">${preset ? preset.replaceAll("_", " ") : name ?? "Off"}
+                      <span class="ripple-caption">${title}
                         ${author ? html`<small>by ${author}${preset && catalog.untested ? " · Untested" : ""}</small>` : nothing}
                       </span>
                     </label>
+                    ${name ? this._ripplePreviewButton(key, title) : nothing}
                     ${name && !builtin && removable !== false ? html`
                       <button type="button" class="button button-icon button-ghost ripple-delete" aria-label=${`Delete ${name}`}
                         title=${`Delete ${name}`} ?disabled=${this._busy}
@@ -1182,34 +1220,42 @@ class Bloomin8LibraryPanel extends LitElement {
                           <path d="M3 6h18M9 6V4h6v2m4 0-1 14H6L5 6m5 4v6m4-6v6"/>
                         </svg>
                       </button>` : nothing}
-                  </div>`;
+                  </div>
+                  ${this._renderRipplePreview(key, preset)}
+                </div>`;
               })}
             </div>
-            ${catalog ? html`<details class="preset-catalog">
-              <summary>Community presets</summary>
+          </section>
+          <section class="preset-catalog">
+            <div class="section-header">
+              <h2>${catalog ? "Community presets" : "Add effects"}</h2>
+              <input type="file" id="ripple-file" hidden accept=".bin,.gz" @change=${this._uploadRipple}>
+              <button type="button" class="button" id="add-ripple" ?disabled=${this._busy}
+                @click=${() => this.renderRoot.getElementById("ripple-file").click()}><span aria-hidden="true">＋</span>Add from file</button>
+            </div>
+            ${catalog ? html`
               ${catalog.untested ? html`<p>Untested on the 10″ Canvas.
                 <a href="https://github.com/balloobbot/bloomin8-home-assistant/issues/4" target="_blank" rel="noopener noreferrer">Report your results ↗</a></p>` : nothing}
               <div class="ripple-list">
                 ${Object.entries(catalog.names).map(([id, title]) => {
                   const installed = options.some(({ name }) => name === id);
-                  return html`<div class="ripple-row">
-                    <span class="ripple-caption">${title.replaceAll("_", " ")}<small>by ${catalog.author}</small></span>
-                    <button type="button" class="button" ?disabled=${this._busy || installed}
-                      aria-label=${`${installed ? "Installed" : "Install"} ${title.replaceAll("_", " ")}`}
-                      @click=${(event) => this._changeRipple("install", id, event.currentTarget)}>${installed ? "Installed" : "Install"}</button>
+                  const label = title.replaceAll("_", " ");
+                  const key = `catalog:${id}`;
+                  return html`<div class="ripple-item">
+                    <div class="ripple-row">
+                      <span class="ripple-caption">${label}<small>by ${catalog.author}</small></span>
+                      ${this._ripplePreviewButton(key, label)}
+                      <button type="button" class="button" ?disabled=${this._busy || installed}
+                        aria-label=${`${installed ? "Installed" : "Install"} ${label}`}
+                        @click=${(event) => this._changeRipple("install", id, event.currentTarget)}>${installed ? "Installed" : "Install"}</button>
+                    </div>
+                    ${this._renderRipplePreview(key, title)}
                   </div>`;
                 })}
-              </div>
-            </details>` : nothing}
-          </div>
-          <div class="actions">
-            <input type="file" id="ripple-file" hidden accept=".bin,.gz" @change=${this._uploadRipple}>
-            <button type="button" class="button" id="add-ripple" ?disabled=${this._busy}
-              @click=${() => this.renderRoot.getElementById("ripple-file").click()}><span aria-hidden="true">＋</span>Add effect</button>
-            <button type="button" class="button button-primary" ?disabled=${this._busy || this._rippleChoice === state.current}
-              @click=${(event) => this._changeRipple("activate", this._rippleChoice, event.currentTarget)}>Save active</button>
-          </div>` : nothing}
-      </section>`;
+              </div>` : nothing}
+          </section>
+        </div>` : nothing}
+      </main>`;
   }
 
   _renderBatteryOptions() {
