@@ -1,6 +1,6 @@
 """Frame connectivity from Bluetooth presence and local API activity."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from homeassistant.components import bluetooth
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
@@ -12,8 +12,12 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
+from .coordinator import EinkCanvasDeviceInfoCoordinator
 from . import EinkCanvasConfigEntry
 from .const import CONF_BLUETOOTH_PRESENCE, CONF_BLUETOOTH_REACHED, CONF_MAC_ADDRESS, DOMAIN
+
+
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(
@@ -22,11 +26,11 @@ async def async_setup_entry(
     async_add_entities([FrameConnectivity(entry)])
 
 
-class FrameConnectivity(CoordinatorEntity, BinarySensorEntity):
+class FrameConnectivity(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator], BinarySensorEntity):
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_has_entity_name = True
-    _attr_name = "Connectivity"
+    _attr_translation_key = "connectivity"
     _attr_should_poll = False
 
     def __init__(self, entry: EinkCanvasConfigEntry) -> None:
@@ -36,12 +40,12 @@ class FrameConnectivity(CoordinatorEntity, BinarySensorEntity):
         self._attr_unique_id = f"eink_display_{frame_id}_connectivity"
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, frame_id)})
 
-    async def async_added_to_hass(self):
+    async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
 
         # Both the HTTP idle deadline and cached Bluetooth presence can expire quietly.
         @callback
-        def update_status(now):
+        def update_status(now: datetime) -> None:
             self.async_write_ha_state()
 
         self.async_on_remove(

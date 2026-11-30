@@ -1,4 +1,4 @@
-[![Open this repository in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=balloobbot&repository=eink_canvas_home_assistant_component&category=integration)
+[![Open this repository in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=balloobbot&repository=bloomin8-home-assistant&category=integration)
 
 # BLOOMIN8 E-Ink Canvas for Home Assistant (community fork)
 
@@ -13,6 +13,8 @@ This integration uses Bluetooth to discover, set up and wake up your frame. To c
 ## Upstream progress
 
 The goal for this fork is to be temporary. Work is in progress to upstream enhancements from this integration.
+
+See the [integration quality checklist](custom_components/bloomin8_eink_canvas/quality_scale.yaml) for the rule-by-rule audit.
 
 See the [firmware requests](docs/firmware-requests.md) for proposed changes to the frame itself.
 
@@ -34,7 +36,7 @@ See the [firmware requests](docs/firmware-requests.md) for proposed changes to t
 | Setup and options | Choose a nearby frame, configure its Wi-Fi over Bluetooth, and turn off its wake and sleep sounds. During Wi-Fi setup, Home Assistant can install the default ripple when BLOOMIN8 supplies one for the exact screen model. Adjust image orientation, fill, and background color in the integration options. |
 | Admin Library | Manage galleries, upload and crop photos, edit local playlists, and play from a selected photo in the **BLOOMIN8** sidebar panel. |
 | Media browser | Play a gallery photo on its own, or select a photo inside a local playlist to start the playlist at that position. You can also play the whole playlist or send a still from a Home Assistant camera or image entity. |
-| Library cache | Browse saved photos and playlists and see dashboard artwork while the frame sleeps. The artwork and the Library follow the active playlist’s timing across restarts. **Expected on frame** marks a photo selected by the local timer. If the frame reports no deadline and none was saved, the timer starts with the current photo’s full duration. Confirm **Refresh library** to wake the frame if needed. The sync checks for external changes and reuses previews already saved. |
+| Library cache | Browse saved photos and playlists and see dashboard artwork while the frame sleeps. The artwork and the Library follow the active playlist’s timing across restarts. **Active** marks a photo selected by the local timer. If the frame reports no deadline and none was saved, the timer starts with the current photo’s full duration. Confirm **Refresh library** to wake the frame if needed. The sync checks for external changes and reuses previews already saved. |
 | Image uploads | Pick Home Assistant media, attach a file, or supply a URL. The Library converts HEIC and Live Photo stills in the browser. Home Assistant uses the resolution reported by the selected frame and fits the JPEG to its upload limit. |
 | Device identity | The Bluetooth address identifies the frame across IP changes. Existing device and entity registrations migrate in place. [Related PR #31][pr31] |
 | Bluetooth wake and presence | **Wake** keeps an online frame awake or wakes it over Bluetooth and waits for Wi-Fi. The Connectivity sensor can use Bluetooth sightings, including from a proxy added after IP setup. [Related PR #30][pr30] |
@@ -58,6 +60,30 @@ The fork also includes the light and dark integration icons contributed by Frenc
 [pr40]: https://github.com/ARPOBOT-BLOOMIN8/eink_canvas_home_assistant_component/pull/40
 [pr41]: https://github.com/ARPOBOT-BLOOMIN8/eink_canvas_home_assistant_component/pull/41
 
+## Installation and configuration
+
+Use the Marketplace badge above to download the integration. Restart Home Assistant, then open **Settings → Devices & services**. Select the discovered frame or choose **Add integration → BLOOMIN8 E-Ink Canvas**. With an awake frame on your network, you can also enter its IP address manually.
+
+| Setup field | What to enter |
+| --- | --- |
+| Frame or IP address | Select the frame in range of a connectable Bluetooth proxy, or enter the awake frame’s local IP address. |
+| Network name and password | For a new frame, select its Wi-Fi network or enter a hidden SSID. Home Assistant sends the credentials over Bluetooth. After the frame joins Wi-Fi, Home Assistant turns off scheduled upstream image pulls. |
+| Device name | Optional. Leave it blank to keep the existing name. |
+| Wake and sleep sounds | If the buzzer is enabled, choose whether to turn it off. |
+
+On the integration entry, use **Reconfigure** to change the IP address. Open **Configure** to change these options:
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| Orientation | Portrait | Choose how the frame is mounted. |
+| Image fill mode | Auto | Auto crops when the orientations match and adds a background otherwise. Cover always crops. Contain keeps the whole photo. |
+| Background color | White | Choose white or black for the unused space in Contain mode. |
+| Bluetooth presence | After first Bluetooth sighting | Choose when the Connectivity sensor uses Bluetooth sightings. Wake requests can use Bluetooth in any mode. |
+
+To remove a frame, open its integration entry in **Settings → Devices & services** and select **⋮ → Delete**. Home Assistant removes its local cache. Photos and playlists stay on the frame. After removing the last entry, you can also remove the download from Marketplace and restart Home Assistant.
+
+Home Assistant uses a bearer token for media-player artwork. Anyone who has a frame’s artwork URL can use its token to view any cached photo preview for that frame. Keep artwork URLs private.
+
 ## Image actions
 
 Playing a photo from Home Assistant Media uploads it and requests display in the same operation. Home Assistant reduces JPEG quality when needed to fit the frame’s 4 MiB upload limit while preserving the crop and dimensions.
@@ -65,14 +91,37 @@ Playing a photo from Home Assistant Media uploads it and requests display in the
   * `bloomin8_eink_canvas.upload_image_url`: Choose **Upload image** to pick an image from Home Assistant media, upload a file, or enter a web URL. Select a destination gallery and whether to show the image immediately.
   * `bloomin8_eink_canvas.upload_image_data`: Upload base64-encoded image bytes, convert to JPEG, optionally process for screen.
   * `bloomin8_eink_canvas.upload_images_multi`: Upload several photos in one request. Home Assistant caches the gallery entries confirmed by the frame and builds thumbnails from the submitted images.
-  * `bloomin8_eink_canvas.upload_dithered_image_data`: Show raw image data prepared for the frame. [BLOOMIN8 file format reference](https://bloomin8.readme.io/reference/post_image-dataupload).
+  * `bloomin8_eink_canvas.upload_dithered_image_data`: Show raw image data prepared for the frame. Reports wake and upload failures as action errors; HTTP acceptance does not confirm physical refresh. [BLOOMIN8 file format reference](https://bloomin8.readme.io/reference/post_image-dataupload).
   * `bloomin8_eink_canvas.delete_image`: Delete a specific image from a gallery.
+
+Upload and delete actions require an administrator and an explicit frame target. You can target frame entities, devices, or areas. The default gallery is `default`.
+
+For direct URLs, add the source to Home Assistant’s `allowlist_external_urls` and use the final URL. For direct file paths, configure `allowlist_external_dirs`. Home Assistant media sources can also provide files from configured media directories.
+
+| Action | Parameters |
+| --- | --- |
+| Upload image | Choose `media` or `url`. Optional: `filename`, `gallery`, `show_now` (default true), and `process` (fit to screen, default true). |
+| Upload image data | Supply `image_data` as base64 or a URL. The same optional filename, gallery, display, and processing settings apply. |
+| Upload multiple images | Supply `images` as one object or a list. Each item takes a `url` or base64 `image_data` and an optional `filename`. Optional: `gallery`, `override` (replace existing files, default false), and `process` (default true). |
+| Upload dithered image data | Supply a `filename` and base64 `dithered_image_data` prepared for the target frame. |
+| Delete image | Supply the `filename` and optionally the `gallery`. |
+
+To start a saved playlist from a dashboard or automation, target the frame’s media player:
+
+```yaml
+action: media_player.play_media
+target:
+  entity_id: media_player.living_room
+data:
+  media_content_type: playlist
+  media_content_id: "playlist:Family"
+```
 
 ## Ripple effect actions
 
-A ripple effect file holds one start step per screen pixel, so a file only fits the screen size it was made for. The frame accepts the `.gz` file the BLOOMIN8 app sends or the uncompressed `.bin`, and holds up to 10 effects.
+A ripple effect file holds one start step per screen pixel, so a file only fits the screen size it was made for. The frame accepts the `.gz` file the BLOOMIN8 app sends or the uncompressed `.bin`, and holds up to 10 effects. Like the image actions, these require an administrator and a frame target.
 
-  * `bloomin8_eink_canvas.upload_ripple`: Install an effect from a URL, such as `/local/ripples/My_Ripple.gz` for a file in Home Assistant’s `www` folder, or from a file path in a folder listed in `allowlist_external_dirs`. The name defaults to the file name. Turn on **Make active** to play it from the next picture change. Home Assistant refuses a file with fewer bytes than the frame has pixels, and a new name when the frame is full.
+  * `bloomin8_eink_canvas.upload_ripple`: Install an effect from a URL, such as `/local/ripples/My_Ripple.gz` for a file in Home Assistant’s `www` folder or a web URL in `allowlist_external_urls`, or from a file path in a folder listed in `allowlist_external_dirs`. The name defaults to the file name. Turn on **Make active** to play it from the next picture change. Home Assistant refuses a file with fewer bytes than the frame has pixels, and a new name when the frame is full.
   * `bloomin8_eink_canvas.delete_ripple`: Remove an effect by name. Removing the active effect leaves none active.
 
 ## Troubleshooting (When Things Go Wrong)

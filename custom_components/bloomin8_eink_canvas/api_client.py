@@ -7,6 +7,7 @@ instead of application/json), so we handle JSON parsing manually where needed.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -18,14 +19,19 @@ from typing import Any
 from urllib.parse import urlencode, urlsplit
 
 import aiohttp
-import async_timeout
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .playlist_timing import clamp_durations
+from .media_input import MAX_IMAGE_BYTES, MAX_RESPONSE_BYTES, read_bounded
 from .ble_wake import async_ble_wake
 
 from .const import (
+    DOMAIN,
+    normalize_bt_mac,
+    is_private_frame_ip,
+    is_path_segment,
     ENDPOINT_SHOW,
     ENDPOINT_SHOW_NEXT,
     ENDPOINT_SLEEP,
@@ -60,6 +66,12 @@ _BLE_POST_WAKE_SETTLE_SECONDS = 0.5
 _HTTP_ONLINE_POLL_INTERVAL_SECONDS = 1.0
 _LOG_FILENAME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\.log")
 _DEFAULT_RIPPLE_URL = "https://einkshot-349134901638.us-central1.run.app/ripples/default"
+_RIPPLE_HASHES = {
+    "/bloomin8-release.appspot.com/ripples/EL285TW2/ripple_logo_1.0.0.bin.gz":
+        "f04464b4c87f3fa6255fc59092dabac2c5f068194ea0ce0c4c3f10fee3155bf0",
+    "/bloomin8-release.appspot.com/ripples/EL100UF1/Logo_Ripple_1.0.0.bin":
+        "505ef6b4d4d46f5e5e7a03922f27dd2f089d3907a52e6258b5096d9b0d7ace2f",
+}
 _MAX_RIPPLE_BYTES = 16 * 1024 * 1024
 
 
@@ -81,6 +93,7 @@ class EinkCanvasApiClient:
         hass: HomeAssistant,
         host: str,
         *,
+        session: aiohttp.ClientSession | None = None,
         mac_address: str | None = None,
         on_ble_connected: Callable[[str], None] | None = None,
         on_host_changed: Callable[[str], None] | None = None,
@@ -90,7 +103,7 @@ class EinkCanvasApiClient:
         """Initialize the API client."""
         self._hass = hass
         self._host = host
-        self._session = async_get_clientsession(hass)
+        self._session = session if session is not None else async_get_clientsession(hass)
 
         self._on_host_changed = on_host_changed
         self._on_ble_connected = on_ble_connected
@@ -167,13 +180,6 @@ class EinkCanvasApiClient:
             name = f"{stem[:75]}.{ext}"
         return name
 
-    @staticmethod
-    def _truncate(text: str, limit: int = 300) -> str:
-        text = (text or "").replace("\n", "\\n").replace("\r", "\\r")
-        if len(text) <= limit:
-            return text
-        return f"{text[:limit]}…"
-
     def _log_request_state_change(
         self,
         key: str,
@@ -215,7 +221,7 @@ class EinkCanvasApiClient:
             timeout_seconds = 3
 
         try:
-            async with async_timeout.timeout(timeout_seconds):
+            async with asyncio.timeout(timeout_seconds):
                 reader, writer = await asyncio.open_connection(self._host, 80)
                 try:
                     # No data is sent. We only care that the TCP handshake succeeded.
@@ -250,7 +256,7 @@ class EinkCanvasApiClient:
         if not image_path or not isinstance(image_path, str):
             return None
         if not image_path.startswith("/"):
-            _LOGGER.debug("Refusing to fetch image bytes for non-path value: %s", image_path)
+            _LOGGER.debug("Invalid frame image path")
             return None
 
         attempt_http_anyway, do_ble_wake = self._resolve_wake_policy(wake)
@@ -262,33 +268,14 @@ class EinkCanvasApiClient:
 
         url = f"http://{self._host}{image_path}"
         try:
-            async with async_timeout.timeout(timeout):
-                async with self._session.get(url) as response:
+            async with asyncio.timeout(timeout):
+                async with self._session.get(url, allow_redirects=False, auto_decompress=False) as response:
                     if response.status == 200:
-                        _LOGGER.debug(
-                            "Fetched image bytes from device (path=%s, content_type=%s, size=%s)",
-                            image_path,
-                            response.content_type,
-                            response.content_length,
-                        )
-                        return await response.read()
+                        return await read_bounded(response, MAX_IMAGE_BYTES)
 
-                    body = self._truncate(await response.text())
-                    _LOGGER.debug(
-                        "Image fetch failed (path=%s) status=%s content_type=%s body='%s'",
-                        image_path,
-                        response.status,
-                        response.content_type,
-                        body,
-                    )
                     return None
         except Exception as err:
-            _LOGGER.debug(
-                "Image fetch error (path=%s) err=%s: %s",
-                image_path,
-                type(err).__name__,
-                err,
-            )
+            _LOGGER.debug("Frame image unavailable: %s", type(err).__name__)
             return None
 
     async def async_ensure_awake(self, *, force_ble: bool = False, keep_alive: bool = False) -> bool:
@@ -340,10 +327,9 @@ class EinkCanvasApiClient:
             )
             if result.ok:
                 self._last_idle_reset = now
-            if result.ok and result.ip_address and result.ip_address != self._host:
-                self._host = result.ip_address
-                if self._on_host_changed is not None:
-                    self._on_host_changed(self._host)
+            candidate = result.ip_address if result.ok and result.ip_address != self._host else None
+            if candidate and not is_private_frame_ip(candidate):
+                return False
             if not result.attempted:
                 _LOGGER.debug(
                     "%s skipped: %s",
@@ -372,6 +358,28 @@ class EinkCanvasApiClient:
             # Wait for device to come online over Wi-Fi.
             start = time.monotonic()
             while (time.monotonic() - start) < self._http_online_timeout_seconds:
+                if candidate:
+                    try:
+                        async with self._session.get(
+                            f"http://{candidate}{ENDPOINT_DEVICE_INFO}", allow_redirects=False, auto_decompress=False,
+                            timeout=aiohttp.ClientTimeout(total=3),
+                        ) as response:
+                            if response.status != 200:
+                                return False
+                            identity = json.loads(await read_bounded(response))
+                        mac = normalize_bt_mac(identity.get("bt_mac")) if isinstance(identity, dict) else None
+                        if not mac or mac != normalize_bt_mac(self._mac_address):
+                            _LOGGER.warning("The discovered IP address did not identify the configured frame")
+                            return False
+                    except (ValueError, RecursionError, aiohttp.ClientPayloadError):
+                        return False
+                    except (aiohttp.ClientError, TimeoutError):
+                        await asyncio.sleep(_HTTP_ONLINE_POLL_INTERVAL_SECONDS)
+                        continue
+                    self._host = candidate
+                    if self._on_host_changed is not None:
+                        self._on_host_changed(candidate)
+                    return True
                 if await self.async_is_reachable():
                     _LOGGER.debug(
                         "%s HTTP online (host=%s, mac=%s, http_wait_dt=%.2fs, max_wait=%ss)",
@@ -421,8 +429,8 @@ class EinkCanvasApiClient:
                     )
                     return None
             url = f"http://{self._host}{ENDPOINT_STATUS}"
-            async with async_timeout.timeout(10):
-                async with self._session.get(url) as response:
+            async with asyncio.timeout(10):
+                async with self._session.get(url, allow_redirects=False, auto_decompress=False) as response:
                     if response.status == 200:
                         self._log_request_state_change(
                             key,
@@ -431,16 +439,16 @@ class EinkCanvasApiClient:
                             fail_message="",
                             recover_message=f"Device HTTP endpoint recovered: {key} ({self._host})",
                         )
-                        return await response.json()
+                        data = json.loads(await read_bounded(response))
+                        return data if isinstance(data, dict) else None
 
-                    body = self._truncate(await response.text())
                     self._log_request_state_change(
                         key,
                         ok=False,
                         fail_level=logging.ERROR,
                         fail_message=(
                             f"HTTP request failed: {key} ({url}) status={response.status} "
-                            f"content_type={response.content_type} body='{body}'"
+                            f"content_type={response.content_type}"
                         ),
                         recover_message=f"Device HTTP endpoint recovered: {key} ({self._host})",
                     )
@@ -451,22 +459,21 @@ class EinkCanvasApiClient:
                 ok=False,
                 fail_level=logging.ERROR,
                 fail_message=(
-                    f"HTTP request error: {key} ({url}) err={type(err).__name__}: {err}"
+                    f"HTTP request error: {key} ({url}) err={type(err).__name__}"
                 ),
                 recover_message=f"Device HTTP endpoint recovered: {key} ({self._host})",
             )
-            _LOGGER.debug("Error getting status (details)", exc_info=err)
             return None
 
     async def async_log_files(self) -> list[str]:
         async with self._session.get(
-            f"http://{self._host}/log/list", allow_redirects=False, timeout=aiohttp.ClientTimeout(total=10),
+            f"http://{self._host}/log/list", auto_decompress=False, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=10),
         ) as response:
             if response.status != 200:
-                raise HomeAssistantError("The frame could not list its logs.")
-            files = await response.json(content_type=None)
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="list_logs")
+            files = json.loads(await read_bounded(response))
         if not isinstance(files, list):
-            raise HomeAssistantError("The frame returned an invalid log list.")
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="invalid_logs")
         return sorted({name for name in files if isinstance(name, str) and _LOG_FILENAME.fullmatch(name)}, reverse=True)
 
     @asynccontextmanager
@@ -474,18 +481,28 @@ class EinkCanvasApiClient:
         if not _LOG_FILENAME.fullmatch(filename):
             raise ValueError("Invalid frame log filename")
         async with self._session.get(
-            f"http://{self._host}/log/{filename}", allow_redirects=False, timeout=aiohttp.ClientTimeout(total=60),
+            f"http://{self._host}/log/{filename}", auto_decompress=False, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=60),
         ) as response:
             yield response
+
+    async def async_disable_upstream_pull(self) -> bool:
+        try:
+            async with self._session.put(
+                f"http://{self._host}/upstream/pull_settings", auto_decompress=False,
+                json={"upstream_on": False}, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=10),
+            ) as response:
+                return response.status == 200
+        except (aiohttp.ClientError, TimeoutError):
+            return False
 
     async def get_next_pull_wake(self) -> int | None:
         """Return the next scheduled pull epoch, zero if disabled, or None on failure."""
         try:
             async with asyncio.timeout(3):
-                async with self._session.get(f"http://{self._host}/upstream/pull_settings") as resp:
+                async with self._session.get(f"http://{self._host}/upstream/pull_settings", allow_redirects=False, auto_decompress=False) as resp:
                     if resp.status != 200:
                         return None
-                    settings = await resp.json(content_type=None)
+                    settings = json.loads(await read_bounded(resp))
         except (aiohttp.ClientError, TimeoutError, ValueError):
             return None
 
@@ -533,12 +550,11 @@ class EinkCanvasApiClient:
                     )
                     return None
             url = f"http://{self._host}{ENDPOINT_DEVICE_INFO}"
-            async with async_timeout.timeout(request_timeout):
-                async with self._session.get(url) as response:
-                    text_response = await response.text()
+            async with asyncio.timeout(request_timeout):
+                async with self._session.get(url, allow_redirects=False, auto_decompress=False) as response:
 
                     if response.status != 200:
-                        body = self._truncate(text_response)
+
                         if log_errors:
                             self._log_request_state_change(
                                 key,
@@ -546,22 +562,21 @@ class EinkCanvasApiClient:
                                 fail_level=logging.ERROR,
                                 fail_message=(
                                     f"HTTP request failed: {key} ({url}) status={response.status} "
-                                    f"content_type={response.content_type} body='{body}'"
+                                    f"content_type={response.content_type}"
                                 ),
                                 recover_message=f"Device HTTP endpoint recovered: {key} ({self._host})",
                             )
                         else:
                             _LOGGER.debug(
-                                "HTTP request failed (suppressed): %s (%s) status=%s content_type=%s body='%s'",
+                                "HTTP request failed (suppressed): %s (%s) status=%s content_type=%s",
                                 key,
                                 url,
                                 response.status,
                                 response.content_type,
-                                body,
                             )
                         return None
 
-                    # 200 OK
+                    text_response = (await read_bounded(response)).decode(errors="replace")
                     try:
                         data = json.loads(text_response)
                     except json.JSONDecodeError:
@@ -572,27 +587,27 @@ class EinkCanvasApiClient:
                             try:
                                 data = json.loads(text_response[start:end])
                             except json.JSONDecodeError:
-                                body = self._truncate(text_response)
+
                                 self._log_request_state_change(
                                     key,
                                     ok=False,
                                     fail_level=logging.WARNING,
                                     fail_message=(
                                         f"Invalid JSON in response: {key} ({url}) "
-                                        f"content_type={response.content_type} body='{body}'"
+                                        f"content_type={response.content_type}"
                                     ),
                                     recover_message=f"Device HTTP endpoint recovered: {key} ({self._host})",
                                 )
                                 return None
                         else:
-                            body = self._truncate(text_response)
+
                             self._log_request_state_change(
                                 key,
                                 ok=False,
                                 fail_level=logging.WARNING,
                                 fail_message=(
                                     f"Invalid JSON in response: {key} ({url}) "
-                                    f"content_type={response.content_type} body='{body}'"
+                                    f"content_type={response.content_type}"
                                 ),
                                 recover_message=f"Device HTTP endpoint recovered: {key} ({self._host})",
                             )
@@ -606,7 +621,7 @@ class EinkCanvasApiClient:
                         fail_message="",
                         recover_message=f"Device HTTP endpoint recovered: {key} ({self._host})",
                     )
-                    return data
+                    return data if isinstance(data, dict) else None
         except Exception as err:
             if log_errors:
                 self._log_request_state_change(
@@ -614,37 +629,21 @@ class EinkCanvasApiClient:
                     ok=False,
                     fail_level=logging.ERROR,
                     fail_message=(
-                        f"HTTP request error: {key} ({url}) err={type(err).__name__}: {err}"
+                        f"HTTP request error: {key} ({url}) err={type(err).__name__}"
                     ),
                     recover_message=f"Device HTTP endpoint recovered: {key} ({self._host})",
                 )
-            # Post-wake, the device frequently isn't HTTP-ready yet. A connection
-            # error/timeout on the first probe is expected; avoid noisy stack traces
-            # for these common cases while still keeping a breadcrumb for debugging.
-            if isinstance(err, (asyncio.TimeoutError, aiohttp.ClientError, OSError)):
-                _LOGGER.debug(
-                    "Error getting device info (expected while offline/asleep): %s: %s",
-                    type(err).__name__,
-                    err,
-                )
             else:
-                if log_errors:
-                    _LOGGER.debug("Error getting device info (details)", exc_info=err)
-                else:
-                    _LOGGER.debug(
-                        "Error getting device info (suppressed): %s: %s",
-                        type(err).__name__,
-                        err,
-                    )
+                _LOGGER.debug("Frame information unavailable: %s", type(err).__name__)
             return None
 
     async def show_next(self) -> bool:
         """Show next image."""
         try:
             await self.async_ensure_awake()
-            async with async_timeout.timeout(10):
+            async with asyncio.timeout(10):
                 async with self._session.post(
-                    f"http://{self._host}{ENDPOINT_SHOW_NEXT}"
+                    f"http://{self._host}{ENDPOINT_SHOW_NEXT}", allow_redirects=False, auto_decompress=False
                 ) as response:
                     if response.status == 200:
                         _LOGGER.debug("Successfully sent showNext command")
@@ -652,15 +651,15 @@ class EinkCanvasApiClient:
                     _LOGGER.error("ShowNext failed with status %s", response.status)
                     return False
         except Exception as err:
-            _LOGGER.debug("Error in showNext: %s", err)
+            _LOGGER.debug("Error in showNext: %s", type(err).__name__)
             return False
 
     async def sleep(self) -> bool:
         """Put device to sleep."""
         try:
-            async with async_timeout.timeout(10):
+            async with asyncio.timeout(10):
                 async with self._session.post(
-                    f"http://{self._host}{ENDPOINT_SLEEP}"
+                    f"http://{self._host}{ENDPOINT_SLEEP}", allow_redirects=False, auto_decompress=False
                 ) as response:
                     if response.status == 200:
                         _LOGGER.debug("Device sleep command sent successfully")
@@ -668,16 +667,16 @@ class EinkCanvasApiClient:
                     _LOGGER.error("Sleep failed with status %s", response.status)
                     return False
         except Exception as err:
-            _LOGGER.debug("Error in sleep: %s", err)
+            _LOGGER.debug("Error in sleep: %s", type(err).__name__)
             return False
 
     async def reboot(self) -> bool:
         """Reboot device."""
         try:
             await self.async_ensure_awake()
-            async with async_timeout.timeout(10):
+            async with asyncio.timeout(10):
                 async with self._session.post(
-                    f"http://{self._host}{ENDPOINT_REBOOT}"
+                    f"http://{self._host}{ENDPOINT_REBOOT}", allow_redirects=False, auto_decompress=False
                 ) as response:
                     if response.status == 200:
                         _LOGGER.debug("Device reboot command sent successfully")
@@ -685,7 +684,7 @@ class EinkCanvasApiClient:
                     _LOGGER.error("Reboot failed with status %s", response.status)
                     return False
         except Exception as err:
-            _LOGGER.debug("Error in reboot: %s", err)
+            _LOGGER.debug("Error in reboot: %s", type(err).__name__)
             return False
 
     async def clear_screen(self) -> bool:
@@ -697,9 +696,9 @@ class EinkCanvasApiClient:
         try:
             await self.async_ensure_awake()
             # E-Ink refresh takes ~15-20 seconds; use a generous timeout.
-            async with async_timeout.timeout(30):
+            async with asyncio.timeout(30):
                 async with self._session.post(
-                    f"http://{self._host}{ENDPOINT_CLEAR_SCREEN}"
+                    f"http://{self._host}{ENDPOINT_CLEAR_SCREEN}", allow_redirects=False, auto_decompress=False
                 ) as response:
                     if response.status == 200:
                         _LOGGER.debug("Screen cleared successfully")
@@ -707,28 +706,10 @@ class EinkCanvasApiClient:
                     _LOGGER.error("Clear screen failed with status %s", response.status)
                     return False
         except (aiohttp.ClientError, asyncio.TimeoutError, ConnectionError) as err:
-            # The device may still process the request even if the response is broken
-            # or arrives too late. Treat as a warning and try a quick ping.
-            _LOGGER.warning(
-                "Clear screen did not return a valid response (host=%s, has_mac=%s): %s. "
-                "Command may have been processed by the device",
-                self._host,
-                bool(self._mac_address),
-                err,
-            )
-            _LOGGER.debug("Clear screen error details", exc_info=err)
-
-            # If the device is reachable right after, assume it likely processed it.
-            if await self.async_is_reachable():
-                return True
+            _LOGGER.warning("The frame did not confirm the clear screen command: %s", type(err).__name__)
             return False
         except Exception as err:
-            _LOGGER.exception(
-                "Unexpected error in clear screen (host=%s, has_mac=%s): %r",
-                self._host,
-                bool(self._mac_address),
-                err,
-            )
+            _LOGGER.error("Unexpected error clearing the screen: %s", type(err).__name__)
             return False
 
     def _sync_keepalive_delay(self, now: float) -> float:
@@ -754,9 +735,9 @@ class EinkCanvasApiClient:
         """Send keep-alive signal."""
         started = time.monotonic()
         try:
-            async with async_timeout.timeout(10):
+            async with asyncio.timeout(10):
                 async with self._session.get(
-                    f"http://{self._host}{ENDPOINT_WHISTLE}"
+                    f"http://{self._host}{ENDPOINT_WHISTLE}", allow_redirects=False, auto_decompress=False
                 ) as response:
                     if response.status == 200:
                         self._last_idle_reset = started
@@ -765,7 +746,7 @@ class EinkCanvasApiClient:
                     _LOGGER.error("Whistle failed with status %s", response.status)
                     return False
         except Exception as err:
-            _LOGGER.debug("Error in whistle: %s", err)
+            _LOGGER.debug("Error in whistle: %s", type(err).__name__)
             return False
 
     async def update_settings(self, settings: dict[str, Any]) -> bool:
@@ -776,38 +757,39 @@ class EinkCanvasApiClient:
 
         try:
             await self.async_ensure_awake()
-            async with async_timeout.timeout(10):
+            async with asyncio.timeout(10):
                 async with self._session.post(
-                    f"http://{self._host}{ENDPOINT_SETTINGS}",
+                    f"http://{self._host}{ENDPOINT_SETTINGS}", allow_redirects=False, auto_decompress=False,
                     json=settings,
                     headers={"Content-Type": "application/json"}
                 ) as response:
                     if response.status == 200:
-                        _LOGGER.debug("Settings updated successfully: %s", settings)
+                        _LOGGER.debug("Settings updated successfully")
                         return True
                     _LOGGER.error("Settings update failed with status %s", response.status)
                     return False
         except Exception as err:
-            _LOGGER.debug("Error in update settings: %s", err)
+            _LOGGER.debug("Error in update settings: %s", type(err).__name__)
             return False
 
     async def async_install_default_ripple(self, screen_model: str) -> None:
         """Select the vendor's default ripple when provisioning Wi-Fi."""
         base = f"http://{self._host}/ripple"
         try:
-            async with self._session.get(f"{base}/list", timeout=aiohttp.ClientTimeout(total=3)) as response:
+            async with self._session.get(f"{base}/list", allow_redirects=False, auto_decompress=False, timeout=aiohttp.ClientTimeout(total=3)) as response:
                 if response.status != 200:
                     return
-                state = await response.json(content_type=None)
+                state = json.loads(await read_bounded(response))
             if not isinstance(state, dict) or state.get("current") or not isinstance(items := state.get("items"), list):
                 return
 
             async with self._session.get(
-                _DEFAULT_RIPPLE_URL, params={"device_type": screen_model}, timeout=aiohttp.ClientTimeout(total=5)
+                _DEFAULT_RIPPLE_URL, allow_redirects=False, auto_decompress=False,
+                headers={"Accept-Encoding": "identity"}, params={"device_type": screen_model}, timeout=aiohttp.ClientTimeout(total=5)
             ) as response:
                 if response.status != 200:
                     return
-                catalog = await response.json()
+                catalog = json.loads(await read_bounded(response))
             preset = catalog.get("data") if isinstance(catalog, dict) else None
             if not isinstance(preset, dict) or preset.get("device_type") != screen_model:
                 return
@@ -824,15 +806,21 @@ class EinkCanvasApiClient:
                 location = urlsplit(url)
                 if location.scheme != "https" or location.netloc != "storage.googleapis.com":
                     return
+                digest = _RIPPLE_HASHES.get(location.path)
+                if not digest or not location.path.startswith(f"/bloomin8-release.appspot.com/ripples/{screen_model}/"):
+                    return
                 async with self._session.get(
                     url, auto_decompress=False, allow_redirects=False,
                     headers={"Accept-Encoding": "identity"}, timeout=aiohttp.ClientTimeout(total=10),
                 ) as response:
-                    response.raise_for_status()
+                    if response.status != 200:
+                        return
                     ripple = await response.content.readexactly(size)
                     if await response.content.read(1):
                         raise ValueError("Ripple size differs from catalog")
-                if preset.get("compressed") is True:
+                if hashlib.sha256(ripple).hexdigest() != digest:
+                    raise ValueError("Unexpected ripple digest")
+                if location.path.endswith(".gz"):
                     decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
                     ripple = await self._hass.async_add_executor_job(decoder.decompress, ripple, _MAX_RIPPLE_BYTES + 1)
                     if not decoder.eof or not 0 < len(ripple) <= _MAX_RIPPLE_BYTES:
@@ -840,14 +828,16 @@ class EinkCanvasApiClient:
                 form = aiohttp.FormData()
                 form.add_field("file", ripple, filename=f"{name}.bin", content_type="application/octet-stream")
                 async with self._session.put(
-                    base, params={"name": name}, data=form, timeout=aiohttp.ClientTimeout(total=45)
+                    base, allow_redirects=False, auto_decompress=False, params={"name": name}, data=form, timeout=aiohttp.ClientTimeout(total=45)
                 ) as response:
-                    response.raise_for_status()
+                    if response.status != 200:
+                        return
 
             async with self._session.put(
-                f"{base}/current", json={"name": name}, timeout=aiohttp.ClientTimeout(total=5)
+                f"{base}/current", allow_redirects=False, auto_decompress=False, json={"name": name}, timeout=aiohttp.ClientTimeout(total=5)
             ) as response:
-                response.raise_for_status()
+                if response.status != 200:
+                    raise ValueError("Ripple selection failed")
         except (aiohttp.ClientError, TimeoutError, ValueError, asyncio.IncompleteReadError, zlib.error):
             _LOGGER.debug("Could not install the default ripple for %s", screen_model)
 
@@ -869,14 +859,13 @@ class EinkCanvasApiClient:
         try:
             # Parse image_path to extract gallery and filename
             # Format: "/gallerys/{gallery}/{filename}"
-            parts = image_path.strip("/").split("/")
-            if len(parts) >= 3 and parts[0] == "gallerys":
-                gallery = parts[1]
-                filename = parts[2]
+            parts = image_path.split("/")
+            if len(parts) == 4 and parts[:2] == ["", "gallerys"]:
+                gallery, filename = parts[2:]
+            elif is_path_segment(image_path):
+                gallery, filename = "default", image_path
             else:
-                # Fallback for unexpected format
-                gallery = "default"
-                filename = image_path.split("/")[-1]
+                return False
 
             return await self.show_image_by_name(
                 filename,
@@ -887,7 +876,7 @@ class EinkCanvasApiClient:
                 duration=duration,
             )
         except Exception as err:
-            _LOGGER.error("Error showing image: %s", err)
+            _LOGGER.error("Error showing image: %s", type(err).__name__)
             return False
 
     async def show_image_by_name(
@@ -908,6 +897,8 @@ class EinkCanvasApiClient:
             dither: Optional dithering algorithm (0=Floyd-Steinberg, 1=JJN)
             duration: Display duration in seconds (default: 99999)
         """
+        if not is_path_segment(gallery) or not is_path_segment(filename):
+            return False
         try:
             await self.async_ensure_awake()
             show_data: dict[str, Any] = {"play_type": play_type}
@@ -932,24 +923,17 @@ class EinkCanvasApiClient:
             if dither is not None:
                 show_data["dither"] = dither
 
-            _LOGGER.debug("Showing image - gallery: %s, filename: %s, data: %s", gallery, filename, show_data)
-
             async with self._session.post(
-                f"http://{self._host}{ENDPOINT_SHOW}",
+                f"http://{self._host}{ENDPOINT_SHOW}", allow_redirects=False, auto_decompress=False,
                 json=show_data
             ) as response:
                 if response.status == 200:
                     _LOGGER.debug("Successfully displayed image: %s/%s", gallery, filename)
                     return True
-                response_text = await response.text()
-                _LOGGER.error(
-                    "Failed to show image: %s - %s",
-                    response.status,
-                    response_text
-                )
+                _LOGGER.error("Failed to show image: HTTP %s", response.status)
                 return False
         except Exception as err:
-            _LOGGER.error("Error showing image: %s", err)
+            _LOGGER.error("Error showing image: %s", type(err).__name__)
             return False
 
     async def show_playlist(
@@ -978,23 +962,18 @@ class EinkCanvasApiClient:
             if dither is not None:
                 show_data["dither"] = dither
 
-            async with async_timeout.timeout(timeout):
+            async with asyncio.timeout(timeout):
                 async with self._session.post(
-                    f"http://{self._host}{ENDPOINT_SHOW}",
+                    f"http://{self._host}{ENDPOINT_SHOW}", allow_redirects=False, auto_decompress=False,
                     json=show_data,
                 ) as response:
                     if response.status == 200:
                         _LOGGER.debug("Started playlist playback: %s", playlist)
                         return True
-                    response_text = await response.text()
-                    _LOGGER.error(
-                        "Failed to start playlist playback: %s - %s",
-                        response.status,
-                        response_text,
-                    )
+                    _LOGGER.error("Failed to start playlist playback: HTTP %s", response.status)
                     return False
         except Exception as err:
-            _LOGGER.error("Error starting playlist playback: %s", err)
+            _LOGGER.error("Error starting playlist playback: %s", type(err).__name__)
             return False
 
     async def upload_image(
@@ -1047,9 +1026,9 @@ class EinkCanvasApiClient:
                     content_type="image/jpeg"
                 )
 
-                async with async_timeout.timeout(30):
+                async with asyncio.timeout(30):
                     async with self._session.post(
-                        f"http://{self._host}{ENDPOINT_UPLOAD}",
+                        f"http://{self._host}{ENDPOINT_UPLOAD}", allow_redirects=False, auto_decompress=False,
                         params={
                             "filename": filename,
                             "gallery": gallery,
@@ -1058,11 +1037,10 @@ class EinkCanvasApiClient:
                         data=form,
                     ) as response:
                         if response.status == 200:
-                            response_text = await response.text()
+                            response_text = (await read_bounded(response)).decode(errors="replace")
 
                             try:
                                 result = json.loads(response_text)
-                                _LOGGER.debug("Upload response: %s", result)
                                 # Device firmwares vary: some return a directory path
                                 # ("/gallerys/default/") and some return the full image
                                 # path ("/gallerys/default/file.jpg"). Handle both.
@@ -1079,8 +1057,10 @@ class EinkCanvasApiClient:
                                 _LOGGER.debug("Using default path: %s", image_path)
                                 return image_path
 
-                        response_text = await response.text()
-                        raise HomeAssistantError(f"Frame rejected the upload (HTTP {response.status}): {response_text[:500]}")
+                        raise HomeAssistantError(
+                            translation_domain=DOMAIN, translation_key="upload_rejected",
+                            translation_placeholders={"status": str(response.status)},
+                        )
 
             except (aiohttp.ClientError, asyncio.TimeoutError, ConnectionError) as err:
                 # Some device firmware versions respond with invalid HTTP headers
@@ -1091,7 +1071,7 @@ class EinkCanvasApiClient:
                     self._upload_requires_lenient_http = True
                     _LOGGER.warning(
                         "Upload hit invalid HTTP response (%s). Falling back to lenient upload implementation",
-                        err,
+                        type(err).__name__,
                     )
                     try:
                         uploaded_path = await self._upload_image_lenient_http(
@@ -1102,29 +1082,30 @@ class EinkCanvasApiClient:
                             timeout=30,
                         )
                         if uploaded_path:
-                            _LOGGER.debug("Lenient upload succeeded: %s", uploaded_path)
+                            _LOGGER.debug("Lenient upload succeeded")
                             return uploaded_path
                     except HomeAssistantError:
                         raise
                     except Exception as fallback_err:
-                        _LOGGER.error("Lenient upload fallback failed: %s", fallback_err)
+                        _LOGGER.error("Lenient upload fallback failed: %s", type(fallback_err).__name__)
 
                 if attempt < max_retries - 1:
                     wait_time = 2 ** attempt
                     _LOGGER.warning(
                         "Upload attempt %d/%d failed: %s. Retrying in %ds",
-                        attempt + 1, max_retries, err, wait_time
+                        attempt + 1, max_retries, type(err).__name__, wait_time
                     )
                     await asyncio.sleep(wait_time)
                 else:
-                    reason = str(err) or type(err).__name__
+                    reason = type(err).__name__
                     raise HomeAssistantError(
-                        f"Could not confirm the frame upload after {max_retries} attempts: {reason}"
+                        translation_domain=DOMAIN, translation_key="confirm_upload",
+                        translation_placeholders={"max_retries": str(max_retries), "reason": str(reason)},
                     ) from err
             except HomeAssistantError:
                 raise
             except Exception as err:
-                _LOGGER.exception("Unexpected upload error: %s", err)
+                _LOGGER.error("Unexpected upload error: %s", type(err).__name__)
                 return None
 
         return None
@@ -1170,77 +1151,82 @@ class EinkCanvasApiClient:
         - Supports Content-Length and basic chunked decoding.
         """
 
-        try:
-            header_part = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=timeout)
-        except asyncio.LimitOverrunError as err:
-            raise ConnectionError("HTTP header too large") from err
-        except asyncio.IncompleteReadError as err:
-            raise ConnectionError("Incomplete HTTP response headers") from err
-        if len(header_part) > header_limit:
-            raise ConnectionError("HTTP header too large")
-        header_lines = header_part.split(b"\r\n")
-        if not header_lines:
-            raise ConnectionError("Empty HTTP response")
-
-        # Status line
-        try:
-            status_line = header_lines[0].decode("iso-8859-1")
-            # e.g. HTTP/1.1 200 OK
-            status = int(status_line.split(" ", 2)[1])
-        except Exception as err:
-            raise ConnectionError(f"Invalid HTTP status line: {err}") from err
-
-        headers: dict[str, str] = {}
-        for line in header_lines[1:]:
-            if not line or b":" not in line:
-                continue
-            k, v = line.split(b":", 1)
-            key = k.decode("iso-8859-1").strip().lower()
-            val = v.decode("iso-8859-1").strip()
-            headers.setdefault(key, val)
-
-        body = bytearray()
-
-        te = headers.get("transfer-encoding", "").lower()
-        if "chunked" in te:
-            # Basic chunked decoding
-            while True:
-                line = await asyncio.wait_for(reader.readline(), timeout=timeout)
-                if not line:
-                    break
-                chunk_size_str = line.strip().split(b";", 1)[0]
-                try:
-                    chunk_size = int(chunk_size_str, 16)
-                except ValueError as err:
-                    raise ConnectionError(f"Invalid chunk size: {chunk_size_str!r}") from err
-                if chunk_size == 0:
-                    # Consume trailing CRLF and any trailers (best-effort)
-                    await asyncio.wait_for(reader.readline(), timeout=timeout)
-                    break
-                chunk = await asyncio.wait_for(reader.readexactly(chunk_size), timeout=timeout)
-                body += chunk
-                # Consume CRLF
-                await asyncio.wait_for(reader.readexactly(2), timeout=timeout)
-            return status, headers, bytes(body)
-
-        cl = headers.get("content-length")
-        if cl is not None:
+        async with asyncio.timeout(timeout):
             try:
-                total = int(cl)
-            except ValueError:
-                total = None
-            if total is not None:
-                if total < 0:
-                    raise ConnectionError("Invalid HTTP content length")
-                return status, headers, await asyncio.wait_for(reader.readexactly(total), timeout=timeout)
+                header_part = await reader.readuntil(b"\r\n\r\n")
+            except asyncio.LimitOverrunError as err:
+                raise ConnectionError("HTTP header too large") from err
+            except asyncio.IncompleteReadError as err:
+                raise ConnectionError("Incomplete HTTP response headers") from err
+            if len(header_part) > header_limit:
+                raise ConnectionError("HTTP header too large")
+            header_lines = header_part.split(b"\r\n")
+            if not header_lines:
+                raise ConnectionError("Empty HTTP response")
 
-        # No length known: read until EOF
-        while True:
-            chunk = await asyncio.wait_for(reader.read(1024), timeout=timeout)
-            if not chunk:
-                break
-            body += chunk
-        return status, headers, bytes(body)
+            # Status line
+            try:
+                status_line = header_lines[0].decode("iso-8859-1")
+                # e.g. HTTP/1.1 200 OK
+                status = int(status_line.split(" ", 2)[1])
+            except Exception as err:
+                raise ConnectionError("Invalid HTTP status line") from err
+
+            headers: dict[str, str] = {}
+            for line in header_lines[1:]:
+                if not line or b":" not in line:
+                    continue
+                k, v = line.split(b":", 1)
+                key = k.decode("iso-8859-1").strip().lower()
+                val = v.decode("iso-8859-1").strip()
+                headers.setdefault(key, val)
+
+            body = bytearray()
+
+            te = headers.get("transfer-encoding", "").lower()
+            if "chunked" in te:
+                # Basic chunked decoding
+                while True:
+                    line = await reader.readline()
+                    if not line:
+                        raise ConnectionError("Incomplete chunked response")
+                    chunk_size_str = line.strip().split(b";", 1)[0]
+                    try:
+                        chunk_size = int(chunk_size_str, 16)
+                    except ValueError as err:
+                        raise ConnectionError("Invalid chunk size") from err
+                    if not 0 <= chunk_size <= MAX_RESPONSE_BYTES - len(body):
+                        raise ConnectionError("Invalid HTTP body length")
+                    if chunk_size == 0:
+                        # Consume trailing CRLF and any trailers (best-effort)
+                        await reader.readline()
+                        break
+                    chunk = await reader.readexactly(chunk_size)
+                    body += chunk
+                    # Consume CRLF
+                    await reader.readexactly(2)
+                return status, headers, bytes(body)
+
+            cl = headers.get("content-length")
+            if cl is not None:
+                try:
+                    total = int(cl)
+                except ValueError:
+                    total = None
+                if total is not None:
+                    if not 0 <= total <= MAX_RESPONSE_BYTES:
+                        raise ConnectionError("Invalid HTTP content length")
+                    return status, headers, await reader.readexactly(total)
+
+            # No length known: read until EOF
+            while True:
+                chunk = await reader.read(1024)
+                if not chunk:
+                    break
+                body += chunk
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise ConnectionError("HTTP response too large")
+            return status, headers, bytes(body)
 
     async def _upload_image_lenient_http(
         self,
@@ -1297,13 +1283,15 @@ class EinkCanvasApiClient:
         finally:
             writer.close()
             try:
-                await writer.wait_closed()
+                await asyncio.wait_for(writer.wait_closed(), timeout=timeout)
             except Exception:
                 pass
 
         if status != 200:
-            detail = resp_body[:500].decode("utf-8", errors="replace")
-            raise HomeAssistantError(f"Frame rejected the upload (HTTP {status}): {detail}")
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="upload_rejected",
+                translation_placeholders={"status": str(status)},
+            )
 
         # Device returns JSON-ish body (sometimes with wrong content-type).
         try:
@@ -1323,14 +1311,14 @@ class EinkCanvasApiClient:
         try:
             if wake:
                 await self.async_ensure_awake()
-            async with async_timeout.timeout(10):
-                async with self._session.get(f"http://{self._host}/gallery/list") as response:
+            async with asyncio.timeout(10):
+                async with self._session.get(f"http://{self._host}/gallery/list", allow_redirects=False, auto_decompress=False) as response:
                     if response.status == 200:
-                        galleries = await response.json(content_type=None)
+                        galleries = json.loads(await read_bounded(response))
                         if isinstance(galleries, list):
                             return galleries
         except Exception as err:
-            _LOGGER.error("Error getting galleries: %s", err)
+            _LOGGER.error("Error getting galleries: %s", type(err).__name__)
         return None
 
     async def get_gallery_images(
@@ -1343,7 +1331,7 @@ class EinkCanvasApiClient:
         cursor: str | None = None,
         wake: bool = True,
     ) -> dict[str, Any] | None:
-        params = {"gallery_name": gallery_name, "offset": offset, "limit": limit}
+        params: dict[str, int | str] = {"gallery_name": gallery_name, "offset": offset, "limit": limit}
         # Full mode reaches images beyond the firmware's 51-image default window.
         if full:
             params["full"] = "1"
@@ -1352,16 +1340,16 @@ class EinkCanvasApiClient:
         try:
             if wake:
                 await self.async_ensure_awake()
-            async with async_timeout.timeout(10):
+            async with asyncio.timeout(10):
                 async with self._session.get(
-                    f"http://{self._host}/gallery", params=params
+                    f"http://{self._host}/gallery", allow_redirects=False, auto_decompress=False, params=params
                 ) as response:
                     if response.status == 200:
-                        page = await response.json(content_type=None)
+                        page = json.loads(await read_bounded(response))
                         if isinstance(page, dict) and isinstance(page.get("data"), list):
                             return page
         except Exception as err:
-            _LOGGER.error("Error getting gallery images: %s", err)
+            _LOGGER.error("Error getting gallery images: %s", type(err).__name__)
         return None
 
     async def upload_images_multi(
@@ -1400,9 +1388,9 @@ class EinkCanvasApiClient:
                     content_type="image/jpeg",
                 )
 
-            async with async_timeout.timeout(timeout):
+            async with asyncio.timeout(timeout):
                 async with self._session.post(
-                    f"http://{self._host}{ENDPOINT_UPLOAD_MULTI}",
+                    f"http://{self._host}{ENDPOINT_UPLOAD_MULTI}", allow_redirects=False, auto_decompress=False,
                     params={
                         "gallery": gallery,
                         "override": 1 if override else 0,
@@ -1411,22 +1399,17 @@ class EinkCanvasApiClient:
                 ) as response:
                     if response.status == 200:
                         try:
-                            result = await response.json(content_type=None)
-                        except ValueError:
+                            result = json.loads(await read_bounded(response))
+                        except json.JSONDecodeError:
                             result = None
-                        if isinstance(result, dict) and isinstance(result.get("files"), list):
-                            return result["files"]
+                        if isinstance(result, dict) and isinstance(files := result.get("files"), list):
+                            return files
                         _LOGGER.warning("The frame accepted the batch without reporting individual file paths")
                         return []
-                    response_text = await response.text()
-                    _LOGGER.error(
-                        "Multi upload failed: %s - %s",
-                        response.status,
-                        response_text,
-                    )
+                    _LOGGER.error("Multi upload failed: HTTP %s", response.status)
                     return None
         except Exception as err:
-            _LOGGER.error("Error in upload_images_multi: %s", err)
+            _LOGGER.error("Error in upload_images_multi: %s", type(err).__name__)
             return None
 
     async def upload_dithered_image_data(
@@ -1436,41 +1419,38 @@ class EinkCanvasApiClient:
         *,
         timeout: int = 60,
     ) -> bool:
-        """Upload pre-processed dithered image data via /image/dataUpload.
-
-        API docs:
-            POST /image/dataUpload
-            Query: filename (required)
-            Body (multipart): dithered_image (file)
-        """
+        """Upload raw dithered data; HTTP acceptance does not confirm screen refresh."""
         try:
-            await self.async_ensure_awake()
-            form = aiohttp.FormData()
-            form.add_field(
-                "dithered_image",
-                dithered_image_data,
-                filename=filename,
-                content_type="application/octet-stream",
-            )
+            awake = await self.async_ensure_awake()
+        except (aiohttp.ClientError, OSError) as err:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="wake_failed") from err
+        if not awake:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="asleep")
 
-            async with async_timeout.timeout(timeout):
+        form = aiohttp.FormData()
+        form.add_field(
+            "dithered_image",
+            dithered_image_data,
+            filename=filename,
+            content_type="application/octet-stream",
+        )
+        try:
+            async with asyncio.timeout(timeout):
                 async with self._session.post(
-                    f"http://{self._host}{ENDPOINT_DATA_UPLOAD}",
+                    f"http://{self._host}{ENDPOINT_DATA_UPLOAD}", allow_redirects=False, auto_decompress=False,
                     params={"filename": filename},
                     data=form,
                 ) as response:
                     if response.status == 200:
                         return True
-                    response_text = await response.text()
-                    _LOGGER.error(
-                        "Dithered data upload failed: %s - %s",
-                        response.status,
-                        response_text,
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN, translation_key="raw_upload_rejected",
+                        translation_placeholders={"status": str(response.status)},
                     )
-                    return False
-        except Exception as err:
-            _LOGGER.error("Error in upload_dithered_image_data: %s", err)
-            return False
+        except TimeoutError as err:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="raw_upload_timeout") from err
+        except (aiohttp.ClientError, OSError, RuntimeError) as err:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="raw_upload_connection") from err
 
     async def delete_image(
         self,
@@ -1489,22 +1469,17 @@ class EinkCanvasApiClient:
         try:
             if wake:
                 await self.async_ensure_awake()
-            async with async_timeout.timeout(timeout):
+            async with asyncio.timeout(timeout):
                 async with self._session.post(
-                    f"http://{self._host}{ENDPOINT_DELETE_IMAGE}",
+                    f"http://{self._host}{ENDPOINT_DELETE_IMAGE}", allow_redirects=False, auto_decompress=False,
                     params={"image": filename, "gallery": gallery},
                 ) as response:
                     if response.status == 200:
                         return True
-                    response_text = await response.text()
-                    _LOGGER.error(
-                        "Delete image failed: %s - %s",
-                        response.status,
-                        response_text,
-                    )
+                    _LOGGER.error("Delete image failed: HTTP %s", response.status)
                     return False
         except Exception as err:
-            _LOGGER.error("Error in delete_image: %s", err)
+            _LOGGER.error("Error in delete_image: %s", type(err).__name__)
             return False
 
     async def create_gallery(self, name: str, *, timeout: int = 30) -> bool:
@@ -1514,29 +1489,24 @@ class EinkCanvasApiClient:
             PUT /gallery
             Query: name (required)
         """
-        name = self._sanitize_gallery(name)
-        if not name:
+        if not name.strip():
             _LOGGER.error("create_gallery called without name")
             return False
+        name = self._sanitize_gallery(name)
 
         try:
             await self.async_ensure_awake()
-            async with async_timeout.timeout(timeout):
+            async with asyncio.timeout(timeout):
                 async with self._session.put(
-                    f"http://{self._host}{ENDPOINT_GALLERY}",
+                    f"http://{self._host}{ENDPOINT_GALLERY}", allow_redirects=False, auto_decompress=False,
                     params={"name": name},
                 ) as response:
                     if response.status == 200:
                         return True
-                    response_text = await response.text()
-                    _LOGGER.error(
-                        "Create gallery failed: %s - %s",
-                        response.status,
-                        response_text,
-                    )
+                    _LOGGER.error("Create gallery failed: HTTP %s", response.status)
                     return False
         except Exception as err:
-            _LOGGER.error("Error in create_gallery: %s", err)
+            _LOGGER.error("Error in create_gallery: %s", type(err).__name__)
             return False
 
     async def delete_gallery(self, name: str, *, timeout: int = 30) -> bool:
@@ -1546,29 +1516,23 @@ class EinkCanvasApiClient:
             DELETE /gallery
             Query: name (required)
         """
-        name = self._sanitize_gallery(name)
-        if not name:
+        if not name.strip():
             _LOGGER.error("delete_gallery called without name")
             return False
 
         try:
             await self.async_ensure_awake()
-            async with async_timeout.timeout(timeout):
+            async with asyncio.timeout(timeout):
                 async with self._session.delete(
-                    f"http://{self._host}{ENDPOINT_GALLERY}",
+                    f"http://{self._host}{ENDPOINT_GALLERY}", allow_redirects=False, auto_decompress=False,
                     params={"name": name},
                 ) as response:
                     if response.status == 200:
                         return True
-                    response_text = await response.text()
-                    _LOGGER.error(
-                        "Delete gallery failed: %s - %s",
-                        response.status,
-                        response_text,
-                    )
+                    _LOGGER.error("Delete gallery failed: HTTP %s", response.status)
                     return False
         except Exception as err:
-            _LOGGER.error("Error in delete_gallery: %s", err)
+            _LOGGER.error("Error in delete_gallery: %s", type(err).__name__)
             return False
 
     async def get_playlists(self, *, wake: bool = True) -> list[dict[str, Any]] | None:
@@ -1576,10 +1540,10 @@ class EinkCanvasApiClient:
         try:
             if wake:
                 await self.async_ensure_awake()
-            async with async_timeout.timeout(5):
-                async with self._session.get(f"http://{self._host}{ENDPOINT_PLAYLIST_LIST}") as response:
+            async with asyncio.timeout(5):
+                async with self._session.get(f"http://{self._host}{ENDPOINT_PLAYLIST_LIST}", allow_redirects=False, auto_decompress=False) as response:
                     if response.status == 200:
-                        playlists = await response.json(content_type=None)
+                        playlists = json.loads(await read_bounded(response))
                         if isinstance(playlists, list) and all(
                             isinstance(playlist, dict)
                             and isinstance(playlist.get("name"), str)
@@ -1589,7 +1553,7 @@ class EinkCanvasApiClient:
                             return playlists
                         _LOGGER.error("Invalid playlist list from frame")
         except Exception as err:
-            _LOGGER.error("Error getting playlists: %s", err)
+            _LOGGER.error("Error getting playlists: %s", type(err).__name__)
         return None
 
     async def get_playlist(
@@ -1608,26 +1572,22 @@ class EinkCanvasApiClient:
         try:
             if wake:
                 await self.async_ensure_awake()
-            async with async_timeout.timeout(timeout):
+            async with asyncio.timeout(timeout):
                 async with self._session.get(
-                    f"http://{self._host}{ENDPOINT_PLAYLIST}",
+                    f"http://{self._host}{ENDPOINT_PLAYLIST}", allow_redirects=False, auto_decompress=False,
                     params={"name": name},
                 ) as response:
                     if response.status == 200:
-                        playlist = await response.json(content_type=None)
+                        playlist = json.loads(await read_bounded(response))
                         if isinstance(playlist, dict) and isinstance(playlist.get("list"), list):
+                            clamp_durations(playlist)
                             return playlist
                         _LOGGER.error("Invalid playlist definition from frame: %s", name)
                         return None
-                    response_text = await response.text()
-                    _LOGGER.error(
-                        "Get playlist failed: %s - %s",
-                        response.status,
-                        response_text,
-                    )
+                    _LOGGER.error("Get playlist failed: HTTP %s", response.status)
                     return None
         except Exception as err:
-            _LOGGER.error("Error in get_playlist: %s", err)
+            _LOGGER.error("Error in get_playlist: %s", type(err).__name__)
             return None
 
     async def put_playlist(self, playlist_payload: dict[str, Any], *, timeout: int = 30) -> bool:
@@ -1638,23 +1598,18 @@ class EinkCanvasApiClient:
 
         try:
             await self.async_ensure_awake()
-            async with async_timeout.timeout(timeout):
+            async with asyncio.timeout(timeout):
                 async with self._session.put(
-                    f"http://{self._host}{ENDPOINT_PLAYLIST}",
+                    f"http://{self._host}{ENDPOINT_PLAYLIST}", allow_redirects=False, auto_decompress=False,
                     json=playlist_payload,
                     headers={"Content-Type": "application/json"},
                 ) as response:
                     if response.status == 200:
                         return True
-                    response_text = await response.text()
-                    _LOGGER.error(
-                        "Put playlist failed: %s - %s",
-                        response.status,
-                        response_text,
-                    )
+                    _LOGGER.error("Put playlist failed: HTTP %s", response.status)
                     return False
         except Exception as err:
-            _LOGGER.error("Error in put_playlist: %s", err)
+            _LOGGER.error("Error in put_playlist: %s", type(err).__name__)
             return False
 
     async def delete_playlist(self, name: str, *, timeout: int = 30) -> bool:
@@ -1665,22 +1620,17 @@ class EinkCanvasApiClient:
 
         try:
             await self.async_ensure_awake()
-            async with async_timeout.timeout(timeout):
+            async with asyncio.timeout(timeout):
                 async with self._session.delete(
-                    f"http://{self._host}{ENDPOINT_PLAYLIST}",
+                    f"http://{self._host}{ENDPOINT_PLAYLIST}", allow_redirects=False, auto_decompress=False,
                     params={"name": name},
                 ) as response:
                     if response.status == 200:
                         return True
-                    response_text = await response.text()
-                    _LOGGER.error(
-                        "Delete playlist failed: %s - %s",
-                        response.status,
-                        response_text,
-                    )
+                    _LOGGER.error("Delete playlist failed: HTTP %s", response.status)
                     return False
         except Exception as err:
-            _LOGGER.error("Error in delete_playlist: %s", err)
+            _LOGGER.error("Error in delete_playlist: %s", type(err).__name__)
             return False
 
     async def get_ripples(self, *, wake: bool = True, timeout: int = 10) -> dict[str, Any] | None:
@@ -1688,14 +1638,16 @@ class EinkCanvasApiClient:
         try:
             if wake:
                 await self.async_ensure_awake()
-            async with async_timeout.timeout(timeout):
-                async with self._session.get(f"http://{self._host}{ENDPOINT_RIPPLE_LIST}") as response:
+            async with asyncio.timeout(timeout):
+                async with self._session.get(
+                    f"http://{self._host}{ENDPOINT_RIPPLE_LIST}", allow_redirects=False, auto_decompress=False,
+                ) as response:
                     if response.status != 200:
-                        _LOGGER.error("Listing effects failed: %s - %s", response.status, await response.text())
+                        _LOGGER.error("Listing effects failed: HTTP %s", response.status)
                         return None
-                    state = await response.json(content_type=None)
+                    state = json.loads(await read_bounded(response))
         except Exception as err:
-            _LOGGER.error("Error listing effects: %s", err)
+            _LOGGER.error("Error listing effects: %s", type(err).__name__)
             return None
         if (
             isinstance(state, dict)
@@ -1709,6 +1661,13 @@ class EinkCanvasApiClient:
 
     async def upload_ripple(self, name: str, data: bytes, *, timeout: int = 120) -> None:
         """Install an effect via PUT /ripple, gzip-compressed like the app or raw like the default install."""
+        try:
+            awake = await self.async_ensure_awake()
+        except (aiohttp.ClientError, OSError) as err:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="wake_failed") from err
+        if not awake:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="asleep")
+
         form = aiohttp.FormData()
         params = {"name": name}
         if data[:2] == b"\x1f\x8b":
@@ -1717,44 +1676,50 @@ class EinkCanvasApiClient:
         else:
             form.add_field("file", data, filename=f"{name}.bin", content_type="application/octet-stream")
         try:
-            await self.async_ensure_awake()
-            async with async_timeout.timeout(timeout):
+            async with asyncio.timeout(timeout):
                 async with self._session.put(
-                    f"http://{self._host}{ENDPOINT_RIPPLE}", params=params, data=form
+                    f"http://{self._host}{ENDPOINT_RIPPLE}", allow_redirects=False, auto_decompress=False,
+                    params=params, data=form,
                 ) as response:
                     if response.status == 200:
                         return
-                    reason = (await response.text()).strip()[:200]
-                    raise HomeAssistantError(f"The frame rejected the effect ({response.status}): {reason}")
-        except (aiohttp.ClientError, TimeoutError) as err:
-            raise HomeAssistantError(f"Could not send the effect to the frame: {err}") from err
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN, translation_key="ripple_rejected",
+                        translation_placeholders={"status": str(response.status)},
+                    )
+        except TimeoutError as err:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="ripple_timeout") from err
+        except (aiohttp.ClientError, OSError, RuntimeError) as err:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="ripple_connection") from err
 
     async def set_current_ripple(self, name: str | None, *, timeout: int = 10) -> bool:
         """Choose the active effect via PUT /ripple/current. None turns effects off."""
         try:
             await self.async_ensure_awake()
-            async with async_timeout.timeout(timeout):
+            async with asyncio.timeout(timeout):
                 async with self._session.put(
-                    f"http://{self._host}{ENDPOINT_RIPPLE_CURRENT}", json={"name": name}
+                    f"http://{self._host}{ENDPOINT_RIPPLE_CURRENT}", allow_redirects=False, auto_decompress=False,
+                    json={"name": name},
                 ) as response:
                     if response.status == 200:
                         return True
-                    _LOGGER.error("Selecting effect %s failed: %s - %s", name, response.status, await response.text())
+                    _LOGGER.error("Selecting effect failed: HTTP %s", response.status)
         except Exception as err:
-            _LOGGER.error("Error selecting effect %s: %s", name, err)
+            _LOGGER.error("Error selecting effect: %s", type(err).__name__)
         return False
 
     async def delete_ripple(self, name: str, *, timeout: int = 10) -> bool:
         """Remove an effect via DELETE /ripple. Deleting the active one leaves none active."""
         try:
             await self.async_ensure_awake()
-            async with async_timeout.timeout(timeout):
+            async with asyncio.timeout(timeout):
                 async with self._session.delete(
-                    f"http://{self._host}{ENDPOINT_RIPPLE}", params={"name": name}
+                    f"http://{self._host}{ENDPOINT_RIPPLE}", allow_redirects=False, auto_decompress=False,
+                    params={"name": name},
                 ) as response:
                     if response.status == 200:
                         return True
-                    _LOGGER.error("Deleting effect %s failed: %s - %s", name, response.status, await response.text())
+                    _LOGGER.error("Deleting effect failed: HTTP %s", response.status)
         except Exception as err:
-            _LOGGER.error("Error deleting effect %s: %s", name, err)
+            _LOGGER.error("Error deleting effect: %s", type(err).__name__)
         return False

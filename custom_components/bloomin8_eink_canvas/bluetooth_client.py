@@ -1,11 +1,14 @@
 """BLE commands for a connected BLOOMIN8 frame."""
 
+from typing import Any
+
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from ipaddress import IPv4Address
 
+from bleak.backends.characteristic import BleakGATTCharacteristic
 from bleak.backends.client import BaseBleakClient
 from bleak.uuids import normalize_uuid_16
 
@@ -23,8 +26,9 @@ class FrameBluetoothClient:
     def __init__(self, client: BaseBleakClient) -> None:
         self._client = client
 
-    def _characteristic(self, uuid: str):
-        char = self._client.services.get_characteristic(uuid)
+    def _characteristic(self, uuid: str) -> BleakGATTCharacteristic:
+        services = self._client.services
+        char = services.get_characteristic(uuid) if services is not None else None
         if char is None:
             raise ValueError(f"Frame characteristic unavailable: {uuid}")
         return char
@@ -47,9 +51,9 @@ class FrameBluetoothClient:
         return values
 
     @asynccontextmanager
-    async def _replies(self, kind: str):
+    async def _replies(self, kind: str) -> AsyncIterator[asyncio.Queue[dict[str, Any]]]:
         notify = self._characteristic(normalize_uuid_16(0xFFF1))
-        replies = asyncio.Queue()
+        replies: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         buffer = bytearray()
 
         def receive(chunk: bytearray) -> None:
@@ -83,7 +87,7 @@ class FrameBluetoothClient:
     async def get_info(
         self, *, wait_for_ip: bool = False, ssid: str | None = None,
         on_ssid: Callable[[str], None] | None = None,
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Read the greeting. During setup, wait for Wi-Fi to acquire an address."""
         async with asyncio.timeout(10), self._replies("greet") as replies:
             while True:

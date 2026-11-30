@@ -1,0 +1,52 @@
+{
+  "entity": {
+    "button": {
+      "sleep": {
+        "default": "mdi:sleep"
+      },
+      "reboot": {
+        "default": "mdi:restart"
+      },
+      "clear_screen": {
+        "default": "mdi:monitor-clean"
+      },
+      "refresh_info": {
+        "default": "mdi:refresh"
+      },
+      "wake": {
+        "default": "mdi:bluetooth-connect"
+      }
+    },
+    "select": {
+      "sleep_duration": {
+        "default": "mdi:sleep"
+      },
+      "max_idle_time": {
+        "default": "mdi:timer"
+      },
+      "wake_sensitivity": {
+        "default": "mdi:gesture-tap"
+      },
+      "ripple_effect": {
+        "default": "mdi:animation-play"
+      }
+    },
+    "sensor": {
+      "last_update": {
+        "default": "mdi:clock-check-outline"
+      },
+      "battery": {
+        "default": "mdi:battery"
+      },
+      "free_storage": {
+        "default": "mdi:harddisk"
+      },
+      "wifi_ssid": {
+        "default": "mdi:wifi"
+      },
+      "screen_resolution": {
+        "default": "mdi:monitor-screenshot"
+      }
+    }
+  }
+}

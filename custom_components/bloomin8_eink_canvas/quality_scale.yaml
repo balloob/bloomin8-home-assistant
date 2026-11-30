@@ -1,0 +1,164 @@
+# Self-assessment against the Home Assistant Integration Quality Scale.
+rules:
+  action-setup:
+    status: done
+    comment: All five actions register in async_setup and remain registered when the last frame unloads.
+  appropriate-polling:
+    status: done
+    comment: Status checks and library sync reuse an awake frame. The firmware catalog has a separate daily interval.
+  brands:
+    status: done
+    comment: The custom integration supplies light and dark icons at both resolutions in its brand directory.
+  common-modules:
+    status: done
+    comment: The HTTP client, Bluetooth client, coordinator, constants, and library each have a dedicated module.
+  config-flow:
+    status: done
+    comment: Users can add a frame through Bluetooth discovery or by entering its local address.
+  config-flow-test-coverage:
+    status: done
+    comment: CI requires full statement and branch coverage of setup, discovery, options, and reconfiguration. Tests cover duplicate frames and recovery after a connection failure.
+  dependency-transparency:
+    status: done
+    comment: The frame protocol implementation ships as source in this repository. The manifest declares no extra Python packages.
+  docs-actions:
+    status: done
+    comment: The README lists the five image actions, their parameters, and how to select target frames.
+  docs-high-level-description:
+    status: done
+    comment: The introduction describes local control, frame management, and the difference from cloud playlists.
+  docs-installation-instructions:
+    status: done
+    comment: The README covers Marketplace installation, restart, Bluetooth proxy setup, and adding the frame.
+  docs-removal-instructions:
+    status: done
+    comment: The README explains how to remove a frame and what happens to its local cache and on-device photos.
+  entity-event-setup:
+    status: done
+    comment: Entity listeners and timers attach when the entity is added and unsubscribe on removal.
+  entity-unique-id:
+    status: done
+    comment: Entities use the frame identity and a stable function suffix. Existing registrations migrate when the Bluetooth address becomes known.
+  has-entity-name:
+    status: done
+    comment: Entities use device-relative names. The primary media player takes the frame name.
+  runtime-data:
+    status: done
+    comment: Each typed config entry owns its coordinator, API client, and library in runtime_data.
+  test-before-configure:
+    status: done
+    comment: Setup reads the frame identity before creating the entry, including after Wi-Fi provisioning.
+  test-before-setup:
+    status: done
+    comment: Setup loads saved state and checks the available wake route. An IP-only entry with no snapshot must make contact or Home Assistant retries setup.
+  unique-config-entry:
+    status: done
+    comment: Setup checks the Bluetooth address and recognizes legacy host-based entries.
+  action-exceptions:
+    status: done
+    comment: Actions report invalid targets, read errors, rejected commands, and partial batch failures to the caller.
+  config-entry-unloading:
+    status: done
+    comment: Unloading removes platforms, entry listeners, and the last frame's panel. Removing the entry deletes its Home Assistant cache.
+  docs-configuration-parameters:
+    status: done
+    comment: The README describes screen orientation, image fill, background color, and Bluetooth presence.
+  docs-installation-parameters:
+    status: done
+    comment: The setup table explains frame selection, Wi-Fi credentials, device name, and the optional buzzer change.
+  entity-unavailable:
+    status: done
+    comment: Sensors expose unknown for missing readings. Saved readings and media remain usable while the frame sleeps. The update entity reports catalog failures.
+  integration-owner:
+    status: done
+    comment: The integration manifest identifies the fork maintainer.
+  log-when-unavailable:
+    status: done
+    comment: The API client tracks endpoint failure and recovery transitions. Firmware catalog failures and recoveries also log once per transition.
+  parallel-updates:
+    status: done
+    comment: Every entity platform declares parallel updates. Frame control platforms serialize entity operations.
+  reauthentication-flow:
+    status: exempt
+    comment: The local API has no account or expiring credentials. Wi-Fi credentials are sent to the frame during setup.
+  test-coverage:
+    status: done
+    comment: CI requires more than 95 percent statement coverage for every integration module.
+  devices:
+    status: done
+    comment: Each config entry registers its frame and links entities through the same device identifier.
+  diagnostics:
+    status: done
+    comment: Entry and device diagnostics include frame status, playlist timing, and size-limited logs with credential fields redacted.
+  discovery:
+    status: done
+    comment: Manifest Bluetooth matchers start the discovery flow for nearby frames.
+  discovery-update-info:
+    status: done
+    comment: Rediscovery updates the Bluetooth presence flag. A wake reads the current Wi-Fi address and saves changes on the existing entry.
+  docs-data-update:
+    status: done
+    comment: The README explains status refreshes, saved artwork, playlist estimates, background sync, and the firmware check interval.
+  docs-examples:
+    status: done
+    comment: The README includes a play_media example that starts a local playlist.
+  docs-known-limitations:
+    status: done
+    comment: The README identifies cloud playlists and firmware installation as app functions.
+  docs-supported-devices:
+    status: done
+    comment: The README lists frame sizes and explains how the reported screen model selects the firmware release track.
+  docs-supported-functions:
+    status: done
+    comment: The README describes the Library, media player, telemetry, frame controls, actions, updates, and diagnostics.
+  docs-troubleshooting:
+    status: done
+    comment: The README covers frame connectivity, upload failures, diagnostics, and debug logging.
+  docs-use-cases:
+    status: done
+    comment: The README describes showing a camera still, playing a local playlist, and managing photos while the frame sleeps.
+  dynamic-devices:
+    status: exempt
+    comment: Each entry represents one physical frame and has no child devices.
+  entity-category:
+    status: done
+    comment: Settings and maintenance commands use the configuration category. Frame telemetry uses the diagnostic category.
+  entity-device-class:
+    status: done
+    comment: Battery, storage, time, connectivity, and firmware use the corresponding Home Assistant device classes.
+  entity-disabled-by-default:
+    status: done
+    comment: The last update time, Wi-Fi network name, and screen resolution are disabled by default.
+  entity-translations:
+    status: done
+    comment: Named entities use translation keys. The primary media player uses its device name.
+  exception-translations:
+    status: done
+    comment: User-facing Home Assistant exceptions have translation keys and English messages.
+  icon-translations:
+    status: done
+    comment: Custom entity icons use icons.json. Standard entities can use their device class icon.
+  reconfiguration-flow:
+    status: done
+    comment: Reconfigure validates the replacement address and rejects a different physical frame.
+  repair-issues:
+    status: done
+    comment: An attempted Bluetooth wake without the Bluetooth integration creates an actionable repair. Loading Bluetooth clears it.
+  stale-devices:
+    status: exempt
+    comment: Removing the config entry removes its only frame. There is no independently removable child device.
+  async-dependency:
+    status: done
+    comment: HTTP and Bluetooth commands are asynchronous. Image conversion and filesystem operations that can block use executor jobs.
+  inject-websession:
+    status: done
+    comment: The frame client accepts an injected aiohttp session and defaults to the Home Assistant session. Firmware checks use that shared session too.
+  strict-typing:
+    status: done
+    comment: CI runs strict mypy on the integration package, including the frame clients and typed runtime data.
+  docs-triggers:
+    status: exempt
+    comment: The integration exposes entities for standard Home Assistant triggers and defines no custom trigger.
+  docs-conditions:
+    status: exempt
+    comment: The integration defines no custom condition.

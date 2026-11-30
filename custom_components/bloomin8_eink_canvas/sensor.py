@@ -9,16 +9,17 @@ from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_NAME, PERCENTAGE, EntityCategory, UnitOfInformation
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceInfo
  
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
+from .coordinator import EinkCanvasDeviceInfoCoordinator
+from . import EinkCanvasConfigEntry
 from .const import (
     DOMAIN,
     DEFAULT_NAME,
@@ -26,9 +27,12 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+PARALLEL_UPDATES = 0
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
-    config_entry: ConfigEntry,
+    config_entry: EinkCanvasConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the BLOOMIN8 E-Ink Canvas sensors."""
@@ -51,14 +55,14 @@ async def async_setup_entry(
     async_add_entities(coordinator_sensors, False)
 
 
-class EinkBaseCoordinatorSensor(CoordinatorEntity, SensorEntity):
+class EinkBaseCoordinatorSensor(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator], SensorEntity):
     """Base class for device-info sensors backed by the coordinator."""
 
     def __init__(
         self,
-        coordinator,
+        coordinator: EinkCanvasDeviceInfoCoordinator,
         hass: HomeAssistant,
-        config_entry: ConfigEntry,
+        config_entry: EinkCanvasConfigEntry,
         host: str,
         device_name: str,
     ) -> None:
@@ -107,13 +111,14 @@ class EinkBaseCoordinatorSensor(CoordinatorEntity, SensorEntity):
 class EinkLastUpdateSensor(EinkBaseCoordinatorSensor, RestoreEntity):
     """Sensor showing the datetime of the last successful device info update."""
 
-    def __init__(self, coordinator, hass: HomeAssistant, config_entry: ConfigEntry, host: str, device_name: str) -> None:
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(self, coordinator: EinkCanvasDeviceInfoCoordinator, hass: HomeAssistant, config_entry: EinkCanvasConfigEntry, host: str, device_name: str) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator, hass, config_entry, host, device_name)
-        self._attr_name = "Last Update"
+        self._attr_translation_key = "last_update"
         self._attr_unique_id = f"eink_display_{self._frame_id}_last_update"
         self._attr_device_class = SensorDeviceClass.TIMESTAMP
-        self._attr_icon = "mdi:clock-check-outline"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
         # Fallback restored value (used if coordinator has no timestamp yet).
@@ -148,7 +153,7 @@ class EinkLastUpdateSensor(EinkBaseCoordinatorSensor, RestoreEntity):
         )
 
     @property
-    def native_value(self):
+    def native_value(self) -> datetime | None:
         """Return the datetime of the last successful update."""
         return self.coordinator.last_successful_update or self._restored_last_update
 
@@ -156,21 +161,21 @@ class EinkLastUpdateSensor(EinkBaseCoordinatorSensor, RestoreEntity):
 class EinkBatterySensor(EinkBaseCoordinatorSensor):
     """Battery level sensor."""
 
-    def __init__(self, coordinator, hass: HomeAssistant, config_entry: ConfigEntry, host: str, device_name: str) -> None:
+    def __init__(self, coordinator: EinkCanvasDeviceInfoCoordinator, hass: HomeAssistant, config_entry: EinkCanvasConfigEntry, host: str, device_name: str) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator, hass, config_entry, host, device_name)
-        self._attr_name = "Battery"
+        self._attr_translation_key = "battery"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
         self._attr_unique_id = f"eink_display_{self._frame_id}_battery"
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
         self._attr_device_class = SensorDeviceClass.BATTERY
         self._attr_state_class = SensorStateClass.MEASUREMENT
         self._attr_native_unit_of_measurement = PERCENTAGE
-        self._attr_icon = "mdi:battery"
 
     @callback
     def _handle_coordinator_update(self) -> None:
         device_info = self.coordinator.data
-        self._attr_native_value = device_info.get("battery", 0) if device_info else None
+        self._attr_native_value = device_info.get("battery") if device_info else None
         super()._handle_coordinator_update()
 
 
@@ -183,13 +188,12 @@ class EinkStorageSensor(EinkBaseCoordinatorSensor):
     _attr_suggested_unit_of_measurement = UnitOfInformation.MEGABYTES
     _attr_suggested_display_precision = 1
 
-    def __init__(self, coordinator, hass: HomeAssistant, config_entry: ConfigEntry, host: str, device_name: str) -> None:
+    def __init__(self, coordinator: EinkCanvasDeviceInfoCoordinator, hass: HomeAssistant, config_entry: EinkCanvasConfigEntry, host: str, device_name: str) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator, hass, config_entry, host, device_name)
-        self._attr_name = "Free storage"
+        self._attr_translation_key = "free_storage"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
         self._attr_unique_id = f"eink_display_{self._frame_id}_storage"
-        self._attr_icon = "mdi:harddisk"
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -204,44 +208,38 @@ class EinkStorageSensor(EinkBaseCoordinatorSensor):
 class EinkWifiSSIDSensor(EinkBaseCoordinatorSensor):
     """WiFi SSID sensor."""
 
-    def __init__(self, coordinator, hass: HomeAssistant, config_entry: ConfigEntry, host: str, device_name: str) -> None:
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(self, coordinator: EinkCanvasDeviceInfoCoordinator, hass: HomeAssistant, config_entry: EinkCanvasConfigEntry, host: str, device_name: str) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator, hass, config_entry, host, device_name)
-        self._attr_name = "WiFi SSID"
+        self._attr_translation_key = "wifi_ssid"
         self._attr_unique_id = f"eink_display_{self._frame_id}_wifi_ssid"
-        self._attr_icon = "mdi:wifi"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
     @callback
     def _handle_coordinator_update(self) -> None:
         device_info = self.coordinator.data
-        if device_info:
-            self._attr_native_value = device_info.get("sta_ssid", "Unknown")
-        else:
-            self._attr_native_value = "Offline"
+        self._attr_native_value = (device_info or {}).get("sta_ssid")
         super()._handle_coordinator_update()
 
 
 class EinkScreenResolutionSensor(EinkBaseCoordinatorSensor):
     """Screen resolution sensor."""
 
-    def __init__(self, coordinator, hass: HomeAssistant, config_entry: ConfigEntry, host: str, device_name: str) -> None:
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(self, coordinator: EinkCanvasDeviceInfoCoordinator, hass: HomeAssistant, config_entry: EinkCanvasConfigEntry, host: str, device_name: str) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator, hass, config_entry, host, device_name)
-        self._attr_name = "Screen Resolution"
+        self._attr_translation_key = "screen_resolution"
         self._attr_unique_id = f"eink_display_{self._frame_id}_screen_resolution"
-        self._attr_icon = "mdi:monitor-screenshot"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
     @callback
     def _handle_coordinator_update(self) -> None:
         device_info = self.coordinator.data
-        if device_info:
-            width = device_info.get("width", 0)
-            height = device_info.get("height", 0)
-
-            self._attr_native_value = f"{width}x{height}"
-        else:
-            self._attr_native_value = "Unknown"
-
+        width = (device_info or {}).get("width")
+        height = (device_info or {}).get("height")
+        self._attr_native_value = f"{width}x{height}" if width and height else None
         super()._handle_coordinator_update()

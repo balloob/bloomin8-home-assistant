@@ -7,9 +7,18 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 
 ## [Unreleased]
 
+- Upload and delete actions require an administrator and a frame target. Direct image sources use Home Assistant’s allowlists. Wi-Fi setup identifies the Bluetooth recipient, and the integration verifies the frame before accepting a changed IP address.
+
+### Wi-Fi setup
+- Wi-Fi onboarding turns off scheduled upstream image pulls on the frame.
+
+### Image actions and frame entities
+- Image actions stay registered when a frame unloads and report failed or partial uploads to automations. Frame entity names, icons, and action errors use Home Assistant translations.
+- New entries leave the last-update, network-name, and screen-resolution sensors disabled by default. Enable them on the device page when needed.
+
 ### Ripple effects
 - Choose the active refresh effect, or turn effects off, with the **Ripple Effect** select. Home Assistant reads the installed effects only while the frame is awake and keeps the list for while it sleeps.
-- Install an effect file from a URL or a Home Assistant file path with **Upload ripple effect**, and remove one with **Delete ripple effect**.
+- Install an effect file from a `/local` URL, an allowlisted URL, or an allowlisted Home Assistant file path with **Upload ripple effect**, and remove one with **Delete ripple effect**.
 
 ### Diagnostics
 - Download current frame and library diagnostics with the frame’s log text in the same JSON file.
@@ -18,7 +27,7 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 - Sleep and post-action status checks use Wi-Fi only. Concurrent first opens share the library index. Automatic playlist refresh attempts run at most once per day. Background preview work contacts the frame only when previews are missing.
 
 ### Playlists
-- Update dashboard artwork and the Library photo from the cached playlist as it advances. Home Assistant restores the timer after a restart.
+- Update dashboard artwork and the Library photo from the cached playlist as it advances. Home Assistant restores the timer after a restart. The Library marks the photo selected by the timer as **Active**.
 - Select a photo inside a media-browser playlist to start playback at that position and continue through the playlist.
 - Add a photo to a local playlist from its Library or playlist preview. Time-of-day playlists ask when to show it.
 
@@ -36,6 +45,8 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 - Gallery and playlist management now uses the Library and its WebSocket API. The integration no longer registers the gallery and playlist actions. To replace `show_playlist` in an automation, call `media_player.play_media` on the frame with `media_content_type: playlist` and `media_content_id: "playlist:Family"` for a playlist named Family.
 
 ### Bug fixes
+- Clear Screen reports a missing acknowledgement. Batch uploads require a distinct confirmation for every photo.
+- Skip raw dithered uploads when the frame is unreachable and report upload failures to the calling action.
 - Play a still snapshot when a Home Assistant image entity is selected for display.
 - Preserve the 2160 × 3060 panel resolution when processing uploads for the 28.5-inch frame.
 - Get a still from the camera stream if a snapshot is unavailable. Report when the frame accepts an upload but cannot display it.

@@ -17,7 +17,7 @@ upload_image_url:
           image_upload: true
     url:
       name: Image URL
-      description: Web address to use instead of the image picker.
+      description: Final image URL permitted by Home Assistant's allowlist_external_urls.
       example: "https://example.com/picture.png"
       selector:
         text:
@@ -220,8 +220,8 @@ upload_ripple:
     url:
       name: File URL
       description: >
-        Web address of the effect file. A path like /local/ripples/My_Ripple.gz reads it from
-        Home Assistant's www folder.
+        Address of the effect file. A path like /local/ripples/My_Ripple.gz reads it from
+        Home Assistant's www folder. A web URL must be permitted by allowlist_external_urls.
       example: "/local/ripples/My_Ripple.gz"
       selector:
         text:

@@ -16,7 +16,7 @@ from custom_components.bloomin8_eink_canvas import config_flow as flow
 
 
 MAC = "AA:BB:CC:DD:EE:FF"
-HOST = "192.0.2.1"
+HOST = "192.168.1.9"
 INFO = {"type": "warptrek", "name": "Kitchen", "bt_mac": "aabbccddeeff", "sn": "123"}
 
 
@@ -34,6 +34,7 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
         self.enterContext(
             patch.object(flow, "EinkCanvasApiClient", return_value=Mock(get_device_info=self.read))
         )
+        self.disable_pull = flow.EinkCanvasApiClient.return_value.async_disable_upstream_pull = AsyncMock(return_value=True)
         self.wake = self.enterContext(patch.object(flow, "async_ble_wake"))
 
         self.wake.return_value.ip_address = HOST
@@ -111,7 +112,7 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
         discovery.context = {"source": "bluetooth"}
         discovery._async_in_progress = Mock(return_value=[])
         advertisement = SimpleNamespace(
-            address=MAC, name="BLOOMIN8", manufacturer_data={}, service_uuids=[]
+            address=MAC, name="BLOOMIN8", manufacturer_data={319: bytes(6) + b"BATT0280"}, service_uuids=[]
         )
         self.read.reset_mock()
         with self.assertRaises(AbortFlow) as abort:
@@ -207,6 +208,32 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
         result = await self.flow.async_step_recovery({"action": "retry"})
         self.assertEqual(result["data"]["host"], HOST)
 
+    async def test_wifi_setup_retries_upstream_setting_without_rejoining(self):
+        self.flow._ble_address = MAC
+        self.flow._wifi_networks = ["Home"]
+        self.read.return_value = INFO | {"sta_ssid": "Home"}
+        self.disable_pull.side_effect = [False, True]
+        result = await self.flow.async_step_wifi({"ssid": "Home", "password": "test-only"})
+        self.assertEqual(result["step_id"], "wifi")
+        self.assertEqual(result["errors"], {"base": "disable_pull_failed"})
+        self.wake.reset_mock()
+        result = await self.flow.async_step_wifi({"ssid": "Home"})
+        self.assertEqual(result["type"], "create_entry")
+        self.assertEqual(self.disable_pull.await_count, 2)
+        self.wake.assert_not_awaited()
+
+    async def test_upstream_setting_only_applies_to_newly_provisioned_frames(self):
+        result = await self.flow.async_step_manual({"host": HOST})
+        self.assertEqual(result["type"], "create_entry")
+        self.disable_pull.assert_not_awaited()
+        self.flow._ble_address = MAC
+        self.flow._wifi_networks = []
+        self.read.return_value = INFO | {"sta_ssid": "Home"}
+        self.flow.async_set_unique_id.return_value = Mock()
+        result = await self.flow.async_step_wifi({"ssid": "Home"})
+        self.assertEqual(result["reason"], "already_configured")
+        self.disable_pull.assert_not_awaited()
+
     async def test_wifi_setup_verifies_network_and_discards_credentials(self):
         self.flow._ble_address = MAC
         self.flow._record_connection(MAC)
@@ -217,6 +244,9 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
         result = await self.flow.async_step_recovery({"action": "wifi"})
         self.wake.return_value.ip_address = HOST
         self.assertEqual(result["step_id"], "wifi")
+        self.assertEqual(result["description_placeholders"], {"address": MAC})
+        strings = json.loads(Path(integration.__file__).with_name("strings.json").read_text())
+        self.assertIn("unencrypted Bluetooth", strings["config"]["step"]["wifi"]["description"])
         self.assertEqual(list(result["data_schema"].schema), ["name", "ssid", "password"])
         fields = {"name": "Living Room", "ssid": "Test network", "password": "test-only"}
         rename = AsyncMock(side_effect=[False, True])
@@ -238,6 +268,7 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
         self.assertEqual(result["step_id"], "buzzer")
         install_ripple.assert_not_awaited()
         result = await self.flow.async_step_buzzer({"action": "keep_enabled"})
+        self.disable_pull.assert_awaited_once_with()
         self.assertEqual(rename.await_count, 2)
         ensure_awake.assert_awaited_once_with()
         install_ripple.assert_awaited_once_with("EL285TW2")
@@ -372,7 +403,7 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
             self.assertFalse(response)
             receive = client.start_notify.await_args.args[1]
             receive(b'{"msg":"greet","data":{}}\r\n{"msg":"greet","data":{"si')
-            receive(b'p":"192.0.2.1"}}\r\n')
+            receive(b'p":"192.168.1.9"}}\r\n')
 
         client.write_gatt_char = write
         info = await FrameBluetoothClient(client).get_info(wait_for_ip=True)
@@ -499,6 +530,7 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
             lambda hass, coro, name, **kwargs: asyncio.create_task(coro)
         )
         coordinator = Mock(data=None, async_load_cached_data=AsyncMock(), async_refresh=AsyncMock())
+        coordinator.async_refresh.side_effect = lambda: setattr(coordinator, "data", {"name": "Kitchen"})
         hass.config_entries.async_forward_entry_setups = AsyncMock()
         with (
             patch.object(integration, "EinkCanvasApiClient"),
@@ -559,7 +591,7 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
 
         def advertisement(mac):
             return SimpleNamespace(
-                address=mac, name="BLOOMIN8", manufacturer_data={}, service_uuids=[]
+                address=mac, name="BLOOMIN8", manufacturer_data={319: bytes(6) + b"BATT0280"}, service_uuids=[]
             )
 
         scan = self.enterContext(patch.object(flow.bluetooth, "async_request_active_scan"))
@@ -593,3 +625,147 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
         self.assertEqual(result["step_id"], "manual")
         self.assertFalse(result["errors"])
         self.wake.assert_not_awaited()
+
+    async def test_discovery_filters_and_legacy_scan_api(self):
+        ad = SimpleNamespace(address=MAC, name="Other", manufacturer_data={}, service_uuids=[])
+        self.assertEqual((await self.flow.async_step_bluetooth(ad))["reason"], "not_supported")
+        ad.name = "BLOOMIN8"
+        ad.service_uuids = ["0000fff0-0000-1000-8000-00805f9b34fb"]
+        self.assertFalse(flow._is_probably_bloomin8(ad))
+        ad.manufacturer_data = {319: bytes(6) + b"BATT0280"}
+        ad.address = "invalid"
+        self.assertEqual((await self.flow.async_step_bluetooth(ad))["reason"], "not_supported")
+        self.flow.hass.config.components = {"bluetooth"}
+        self.flow._async_current_ids = Mock(return_value=set())
+        with (
+            patch.object(flow.bluetooth, "async_request_active_scan", None),
+            patch.object(flow.bluetooth, "async_discovered_service_info", return_value=[ad]),
+        ):
+            result = await self.flow.async_step_user({"discovered_device": "expired"})
+            self.assertEqual(result["step_id"], "manual")
+
+    async def test_reconfigure_checks_identity_and_recovers_after_wake(self):
+        entry = Mock(data={"host": HOST, "mac_address": MAC}, unique_id="Other")
+        self.flow._get_reconfigure_entry = Mock(return_value=entry)
+        self.flow.async_update_reload_and_abort = Mock(return_value={"reason": "reconfigure_successful"})
+        self.assertEqual((await self.flow.async_step_reconfigure())["step_id"], "reconfigure")
+        self.assertEqual((await self.flow.async_step_reconfigure({"host": HOST}))["reason"], "wrong_device")
+        entry.unique_id = MAC
+        for attempted in (False, True):
+            self.read.side_effect = [None, INFO]
+            self.wake.return_value.attempted = attempted
+            with patch.object(asyncio, "sleep", new_callable=AsyncMock) as wait:
+                self.assertEqual((await self.flow.async_step_reconfigure({"host": HOST}))["reason"], "reconfigure_successful")
+                self.assertEqual(wait.await_count, int(attempted))
+            self.assertEqual(self.flow.async_update_reload_and_abort.call_args.kwargs["data_updates"]["host"], HOST)
+
+    async def test_manual_duplicate_upgrades_legacy_identity(self):
+        for mac in (None, MAC):
+            entry = Mock(data={"host": HOST, "mac_address": mac})
+            self.flow.hass.config_entries.async_entry_for_domain_unique_id.return_value = entry
+            result = await self.flow.async_step_manual({"host": HOST})
+            self.assertEqual(result["reason"], "already_configured")
+        self.flow.hass.config_entries.async_schedule_reload.assert_called_once()
+
+    async def test_wifi_network_suggestion_and_custom_entry(self):
+        self.flow._ble_address = MAC
+        self.flow._reported_ssid = "Hidden"
+        self.flow._wifi_networks = ["Home"]
+        result = await self.flow.async_step_wifi()
+        fields = result["data_schema"].schema
+        ssid = next(field for field in fields if field == "ssid")
+        self.assertEqual(ssid.description["suggested_value"], flow.MANUAL_NETWORK)
+        self.read.return_value = INFO | {"sta_ssid": "Home", "screen_model": "EL285TW2"}
+        flow.EinkCanvasApiClient.return_value.async_install_default_ripple = AsyncMock()
+        with patch.object(flow.data_entry_flow, "Required", None):
+            form = await self.flow.async_step_wifi()
+            self.assertTrue(form["data_schema"].schema["ssid"].config["custom_value"])
+            result = await self.flow.async_step_wifi({"ssid": "Home"})
+        self.assertEqual(result["data"]["host"], HOST)
+        flow.EinkCanvasApiClient.return_value.async_install_default_ripple.assert_awaited_once_with("EL285TW2")
+
+    async def test_proxy_wifi_commands_and_connection_loss(self):
+        from custom_components.bloomin8_eink_canvas import ble_wake
+
+        hass = self.flow.hass
+        hass.config.components = set()
+        self.assertFalse((await ble_wake.async_ble_wake(hass, "")).attempted)
+        with patch.object(ble_wake.ir, "async_create_issue") as issue:
+            self.assertFalse((await ble_wake.async_ble_wake(hass, MAC)).attempted)
+            issue.assert_called_once()
+        hass.config.components = {"bluetooth"}
+        proxy = Mock(scanner=Mock(spec=flow.bluetooth.BaseHaRemoteScanner))
+        connector = proxy.scanner.connector = Mock()
+        client = connector.client.return_value
+        client.connect = AsyncMock()
+        client.disconnect = AsyncMock(side_effect=OSError("gone"))
+        self.enterContext(patch.object(flow.bluetooth, "async_scanner_devices_by_address", return_value=[proxy]))
+        connector.can_connect.return_value = False
+        self.assertFalse((await ble_wake.async_ble_wake(hass, MAC)).attempted)
+        connector.can_connect.return_value = True
+        frame = AsyncMock()
+        self.enterContext(patch.object(ble_wake, "FrameBluetoothClient", return_value=frame))
+        self.enterContext(patch.object(asyncio, "sleep"))
+        frame.scan_wifi.return_value = [("Home", -61)]
+        self.assertEqual((await ble_wake.async_ble_wake(hass, MAC, scan_wifi=True)).networks, [("Home", -61)])
+        frame.get_info.return_value = {"sip": HOST}
+        self.assertEqual((await ble_wake.async_ble_wake(hass, MAC, wifi=("Home", "secret"))).ip_address, HOST)
+        frame.connect_wifi.assert_awaited_once_with("Home", "secret")
+        frame.wake.side_effect = OSError("lost connection")
+        result = await ble_wake.async_ble_wake(hass, MAC)
+        self.assertTrue(result.attempted)
+        self.assertFalse(result.ok)
+
+    async def test_controller_info_and_wifi_notifications(self):
+        from custom_components.bloomin8_eink_canvas.bluetooth_client import FrameBluetoothClient
+
+        client = Mock(start_notify=AsyncMock(), stop_notify=AsyncMock(), write_gatt_char=AsyncMock())
+        frame = FrameBluetoothClient(client)
+        client.read_gatt_char = AsyncMock(side_effect=[b"BLOOMIN8\x00", b"frame", b"1.2"])
+        self.assertEqual(await frame.controller_info(), {"manufacturer": "BLOOMIN8", "model": "frame", "firmware": "1.2"})
+        await frame.connect_wifi("Home", "pass")
+        self.assertEqual(json.loads(client.write_gatt_char.await_args.args[1]), {"cmd": "connWiFi", "ssid": "Home", "pwd": "pass"})
+
+        def write(char, command, response):
+            receive = client.start_notify.await_args.args[1]
+            receive(b"a" * 8200)
+            receive(b"invalid\r\n")
+            for data in [None, {"ssid": "Other"}, {"ssid": "Home", "sip": "bad"}, {"ssid": "Home", "sip": HOST}]:
+                receive(json.dumps({"msg": "greet", "data": data}).encode() + b"\r\n")
+
+        client.write_gatt_char.side_effect = write
+        self.assertEqual((await frame.get_info(wait_for_ip=True, ssid="Home"))["sip"], HOST)
+        client.write_gatt_char.side_effect = lambda *args, **kwargs: client.start_notify.await_args.args[1](
+            b'{"msg":"scanWiFi","total":0}\r\n'
+        )
+        self.assertEqual(await frame.scan_wifi(), [])
+        client.services = None
+        with self.assertRaisesRegex(ValueError, "Frame characteristic unavailable"):
+            await frame.wake()
+
+    def test_legacy_schema_backend(self):
+        import importlib.util
+        import sys
+
+        import voluptuous
+        from custom_components.bloomin8_eink_canvas import schema
+
+        spec = importlib.util.spec_from_file_location("legacy_frame_schema", schema.__file__)
+        legacy = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"probatio": None}):
+            spec.loader.exec_module(legacy)
+        self.assertIs(legacy.vol, voluptuous)
+
+    async def test_cold_ip_setup_retries_when_frame_is_offline(self):
+        entry = Mock(data={"host": HOST}, title="Kitchen", entry_id="id")
+        coordinator = Mock(data=None, async_refresh=AsyncMock(), async_load_cached_data=AsyncMock())
+        hass = self.flow.hass
+        self.enterContext(patch.object(integration.dr, "async_get"))
+        self.enterContext(patch.object(integration, "EinkCanvasApiClient"))
+        self.enterContext(patch.object(integration, "EinkCanvasDeviceInfoCoordinator", return_value=coordinator))
+        self.enterContext(patch.object(integration, "FrameLibrary", return_value=Mock(async_load=AsyncMock())))
+        with self.assertRaises(integration.ConfigEntryNotReady) as raised:
+            await integration.async_setup_entry(hass, entry)
+        self.assertEqual(raised.exception.translation_key, "first_contact")
+        coordinator.async_refresh.assert_awaited_once()
+        hass.config_entries.async_forward_entry_setups.assert_not_called()

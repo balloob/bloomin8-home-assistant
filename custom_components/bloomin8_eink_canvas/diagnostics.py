@@ -11,8 +11,7 @@ from homeassistant.helpers.device_registry import DeviceEntry
 
 from . import EinkCanvasConfigEntry
 from .api_client import EinkCanvasApiClient, keep_awake_during_sync
-from .const import DOMAIN
-from .library import is_path_segment
+from .const import is_path_segment
 
 
 # Home Assistant builds the diagnostics JSON in memory.
@@ -27,9 +26,9 @@ def _log_text(data: bytes) -> str:
     )
 
 
-async def _async_collect_logs(hass: HomeAssistant, api: EinkCanvasApiClient) -> dict[str, dict]:
+async def _async_collect_logs(hass: HomeAssistant, api: EinkCanvasApiClient) -> dict[str, dict[str, Any]]:
     names = await api.async_log_files()
-    logs = {}
+    logs: dict[str, dict[str, Any]] = {}
     remaining = _MAX_LOG_BYTES
     if not names:
         return logs
@@ -61,10 +60,10 @@ async def _async_collect_logs(hass: HomeAssistant, api: EinkCanvasApiClient) -> 
 
 
 async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: EinkCanvasConfigEntry) -> dict[str, Any]:
-    runtime = hass.data.get(DOMAIN, {}).get(entry.entry_id)
-    if runtime is None:
+    if not hasattr(entry, "runtime_data"):
         return {"status": "Integration entry is not loaded."}
 
+    runtime = entry.runtime_data
     coordinator = runtime.coordinator
     library = runtime.library
     live = await coordinator.async_refresh_frame(refresh_playlists=False)
@@ -104,7 +103,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: EinkCan
             else:
                 durations = [item.get("duration") if isinstance(item, dict) else None for item in items]
                 row["item_durations_seconds"] = durations
-                total = sum(durations) if all(type(v) is int and v >= 0 for v in durations) else None
+                total = sum(v for v in durations if isinstance(v, int)) if all(type(v) is int and v >= 0 for v in durations) else None
                 row["total_duration_seconds"] = total
                 row["average_duration_seconds"] = total / len(items) if total is not None and items else None
         playlists.append(row)

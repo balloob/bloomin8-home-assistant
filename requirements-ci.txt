@@ -2,10 +2,13 @@ homeassistant==2026.11.3
 # Platform dependencies used by the integration and its tests.
 aiohasupervisor==0.8.1
 aiousbwatcher==1.1.2
-async-timeout==4.0.3
 bluetooth-auto-recovery==1.6.4
 habluetooth==7.1.2
 numpy==2.3.2
 Pillow==13.0.0
 PyTurboJPEG==1.8.3
 serialx==1.15.1
+
+# Quality checks.
+coverage==7.17.5
+mypy==2.4.1

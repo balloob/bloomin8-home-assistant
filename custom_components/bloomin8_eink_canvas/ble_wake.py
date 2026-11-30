@@ -9,8 +9,10 @@ from dataclasses import dataclass
 
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
 
 from .bluetooth_client import FrameBluetoothClient
+from .const import DOMAIN, is_private_frame_ip
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,8 +33,14 @@ async def async_ble_wake(
     wifi: tuple[str, str] | None = None,
     on_connected: Callable[[str], None] | None = None,
 ) -> BleWakeResult:
-    if not mac_address or "bluetooth" not in hass.config.components:
-        return BleWakeResult(False, False, "Bluetooth address or integration unavailable")
+    if not mac_address:
+        return BleWakeResult(False, False, "Bluetooth address unavailable")
+    if "bluetooth" not in hass.config.components:
+        ir.async_create_issue(
+            hass, DOMAIN, "bluetooth_missing", is_fixable=False, severity=ir.IssueSeverity.WARNING,
+            translation_key="bluetooth_missing", learn_more_url="https://www.home-assistant.io/integrations/bluetooth/",
+        )
+        return BleWakeResult(False, False, "Bluetooth integration unavailable")
 
     paths = bluetooth.async_scanner_devices_by_address(hass, mac_address, connectable=True)
     last_error = None
@@ -45,7 +53,7 @@ async def async_ble_wake(
         client = None
         connected = False
         try:
-            client = connector.client(path.ble_device, timeout=6)
+            client = connector.client(path.ble_device, disconnected_callback=None, timeout=6)
             await asyncio.wait_for(client.connect(pair=False), timeout=6)
             connected = True
             if on_connected is not None:
@@ -61,6 +69,8 @@ async def async_ble_wake(
                 ip = (await frame.get_info(wait_for_ip=True, ssid=wifi[0]))["sip"]
             else:
                 ip = (await frame.get_info(wait_for_ip=True, on_ssid=on_ssid)).get("sip") if read_ip else None
+            if ip and not is_private_frame_ip(ip):
+                return BleWakeResult(True, False, "Invalid frame IP address")
             return BleWakeResult(True, True, ip_address=ip)
         except Exception as err:
             last_error = f"{path.scanner.name}: {type(err).__name__}: {err}"

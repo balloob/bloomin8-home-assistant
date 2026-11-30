@@ -1,11 +1,15 @@
 """Home Assistant panel for the frame's local media library."""
 
+from __future__ import annotations
+
+from typing import Any
+
 import json
 from pathlib import Path
 
 from aiohttp import web
 from aiohttp.web_request import FileField
-import voluptuous as vol
+from .schema import vol
 
 from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import KEY_HASS, HomeAssistantView, StaticPathConfig, require_admin
@@ -17,7 +21,9 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util.hass_dict import HassKey
 
-from . import RuntimeData, _sanitize_filename, _portrait_resolution, _to_jpeg_bytes
+from . import EinkCanvasConfigEntry, RuntimeData, _sanitize_filename, _portrait_resolution, _to_jpeg_bytes
+from .playlist_timing import MAX_FRAME_TIME
+from .media_input import MAX_IMAGE_BYTES
 from .const import (
     CONF_CONTAIN_COLOR,
     CONF_FILL_MODE,
@@ -27,13 +33,14 @@ from .const import (
     DEFAULT_ORIENTATION,
     DOMAIN,
     FILL_MODE_COVER,
+    is_path_segment,
 )
-from .library import PREVIEW_MEDIA_TYPE, FrameLibrary, is_path_segment
+from .library import PREVIEW_MEDIA_TYPE, FrameLibrary
 
 _PANEL_PATH = "bloomin8"
 _ASSET_URL = f"/{DOMAIN}_panel"
 _MODULE_URL: HassKey[str] = HassKey(f"{DOMAIN}.panel_module_url")
-_ENTRY = {vol.Required("entry_id"): str}
+_ENTRY: dict[str | vol.Marker, Any] = {vol.Required("entry_id"): str}
 _NAME = vol.All(str, vol.Strip, vol.Length(min=1))
 
 
@@ -61,7 +68,7 @@ _PLAYLIST = vol.Any(
         vol.Required("list"): [
             {
                 vol.Required("name"): _IMAGE_PATH,
-                vol.Required("duration"): vol.All(int, vol.Range(min=0)),
+                vol.Required("duration"): vol.All(int, vol.Range(min=0, max=MAX_FRAME_TIME)),
             }
         ],
     },
@@ -108,14 +115,15 @@ def async_hide_panel(hass: HomeAssistant) -> None:
 
 
 def _frame(hass: HomeAssistant, entry_id: str) -> RuntimeData:
-    if (runtime := hass.data.get(DOMAIN, {}).get(entry_id)) is None:
-        raise HomeAssistantError("This frame is unavailable. Select a configured frame.")
-    return runtime
+    entry: EinkCanvasConfigEntry | None = hass.config_entries.async_get_entry(entry_id)
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="frame_unavailable")
+    return entry.runtime_data
 
 
 def _library(runtime: RuntimeData) -> FrameLibrary:
     if runtime.library is None:
-        raise HomeAssistantError("The frame's library is unavailable.")
+        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="library_unavailable")
     return runtime.library
 
 
@@ -123,7 +131,7 @@ def _frame_resolution(runtime: RuntimeData) -> tuple[int, int]:
     return _portrait_resolution(runtime.coordinator.data)
 
 
-def _image(path: str, player: MediaPlayerEntity | None, library: FrameLibrary) -> dict:
+def _image(path: str, player: MediaPlayerEntity | None, library: FrameLibrary) -> dict[str, Any]:
     preview = library.image(path).get("preview")
     return {
         "name": path.rsplit("/", 1)[1],
@@ -149,7 +157,7 @@ def _media_player(hass: HomeAssistant, entry_id: str) -> MediaPlayerEntity | Non
 @websocket_api.require_admin
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/frames"})
 @callback
-def _ws_frames(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+def _ws_frames(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     frames = []
     for entry in hass.config_entries.async_entries(DOMAIN):
         if entry.state is ConfigEntryState.LOADED:
@@ -190,7 +198,7 @@ def _ws_frames(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
 )
 @websocket_api.async_response
 async def _ws_galleries(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     entry_id = msg["entry_id"]
     library = _library(_frame(hass, entry_id))
@@ -222,7 +230,7 @@ async def _ws_galleries(
 )
 @websocket_api.async_response
 async def _ws_playlists(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     entry_id = msg["entry_id"]
     runtime = _frame(hass, entry_id)
@@ -263,7 +271,7 @@ async def _ws_playlists(
 
     playlist = coordinator.cached_playlist(msg["name"])
     if playlist is None:
-        raise HomeAssistantError("Refresh the library to load this playlist.")
+        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="load_playlist")
     items = []
     for item in playlist["list"]:
         if not isinstance(item, dict):
@@ -285,7 +293,7 @@ async def _ws_playlists(
 })
 @websocket_api.async_response
 async def _ws_refresh(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     runtime = _frame(hass, msg["entry_id"])
     missing_previews = await runtime.async_refresh_library(wake=msg.get("wake", True), initial=msg.get("initial", False))
@@ -303,14 +311,14 @@ async def _ws_refresh(
 )
 @websocket_api.async_response
 async def _ws_preview(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     entry_id = msg["entry_id"]
     path = msg["path"]
     library = _library(_frame(hass, entry_id))
     player = _media_player(hass, entry_id)
     if player is None or not await library.async_refresh_preview(path, wake=msg.get("wake", True)):
-        raise HomeAssistantError("Could not fetch this photo from the frame.")
+        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="fetch_preview")
     connection.send_result(msg["id"], _image(path, player, library))
 
 
@@ -359,7 +367,7 @@ async def _ws_preview(
     }
 )
 @websocket_api.async_response
-async def _ws_update(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+async def _ws_update(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     runtime = _frame(hass, msg["entry_id"])
     api = runtime.api_client
     update = msg["update"]
@@ -397,13 +405,16 @@ async def _ws_update(hass: HomeAssistant, connection: websocket_api.ActiveConnec
         case "next":
             success = await runtime.coordinator.async_next_photo()
         case _:
-            raise HomeAssistantError("Unknown frame operation.")
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="unknown_operation")
     if not success:
         if operation == "next":
-            raise HomeAssistantError("The frame could not advance to the next image.")
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="next_photo")
         if operation == "rename_gallery":
-            raise HomeAssistantError("This gallery is no longer in the library.")
-        raise HomeAssistantError(f"The frame could not {operation.replace('_', ' ')}.")
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="gallery_missing")
+        raise HomeAssistantError(
+            translation_domain=DOMAIN, translation_key="frame_operation",
+            translation_placeholders={"operation": str(operation.replace('_', ' '))},
+        )
     if operation == "show_image":
         await runtime.coordinator.async_request_refresh()
     connection.send_result(msg["id"])
@@ -428,14 +439,20 @@ class PanelImageUploadView(HomeAssistantView):
         image = form.get("image")
         if not isinstance(image, FileField):
             raise web.HTTPBadRequest(text="Choose an image file to upload.")
-        raw = await hass.async_add_executor_job(image.file.read)
+        raw = await hass.async_add_executor_job(image.file.read, MAX_IMAGE_BYTES + 1)
+        if len(raw) > MAX_IMAGE_BYTES:
+            raise web.HTTPRequestEntityTooLarge(max_size=MAX_IMAGE_BYTES, actual_size=len(raw))
         if not raw:
             raise web.HTTPBadRequest(text="The selected file was empty. Save a copy to your device and select it again.")
         framing = form.get("framing", "default")
         if framing == "dithered":
             if not is_path_segment(image.filename):
                 raise web.HTTPBadRequest(text="Choose a data file with a valid filename.")
-            if not await runtime.api_client.upload_dithered_image_data(raw, image.filename):
+            try:
+                accepted = await runtime.api_client.upload_dithered_image_data(raw, image.filename)
+            except HomeAssistantError as err:
+                raise web.HTTPBadGateway(text=str(err)) from err
+            if not accepted:
                 raise web.HTTPBadGateway(text="The frame could not accept the pre-dithered data.")
             await runtime.coordinator.async_request_refresh()
             return web.Response(status=204)
@@ -450,7 +467,10 @@ class PanelImageUploadView(HomeAssistantView):
         crop = None
         if framing == FILL_MODE_COVER and "crop" in form:
             try:
-                x, y, zoom = json.loads(form["crop"])
+                crop_field = form["crop"]
+                if isinstance(crop_field, FileField):
+                    raise ValueError
+                x, y, zoom = json.loads(crop_field)
                 if not (0 <= x <= 1 and 0 <= y <= 1 and 1 <= zoom <= 4):
                     raise ValueError
                 crop = (x, y, zoom)

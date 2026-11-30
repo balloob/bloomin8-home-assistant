@@ -18,12 +18,14 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
         self.coordinator = Mock(data={"width": 480, "height": 800})
         self.library = Mock()
         self.runtime = panel.RuntimeData("frame", self.api, self.coordinator, library=self.library)
-        self.hass = Mock(data={panel.DOMAIN: {"one": self.runtime}})
+        self.hass = Mock(data={})
+        self.entry = Mock(domain=panel.DOMAIN, state=panel.ConfigEntryState.LOADED, runtime_data=self.runtime, options={})
+        self.hass.config_entries.async_get_entry.return_value = self.entry
         self.connection = Mock(user=Mock(is_admin=True))
 
     async def test_register_admin_iframe_once(self):
         self.hass.http.async_register_static_paths = AsyncMock()
-        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work: work())
+        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work, *args: work(*args))
         with patch.object(panel.websocket_api, "async_register_command") as register:
             await panel.async_setup_panel(self.hass)
         self.assertEqual(register.call_count, 6)
@@ -154,7 +156,12 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
 
     async def test_playlist_save_targets_one_frame_and_reports_failure(self):
         other_api = AsyncMock()
-        self.hass.data[panel.DOMAIN]["two"] = panel.RuntimeData("other", other_api, Mock())
+        entries = {
+            "one": self.entry,
+            "two": Mock(domain=panel.DOMAIN, state=panel.ConfigEntryState.LOADED,
+                        runtime_data=panel.RuntimeData("other", other_api, Mock())),
+        }
+        self.hass.config_entries.async_get_entry.side_effect = entries.get
         self.coordinator.async_put_playlist = AsyncMock(side_effect=[True, False])
         playlist = {
             "name": "Family",
@@ -177,14 +184,15 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
         await handler(self.hass, self.connection, message)
         self.coordinator.async_put_playlist.assert_awaited_once_with(playlist)
         self.connection.send_result.assert_called_once_with(1)
-        with self.assertRaisesRegex(HomeAssistantError, "could not save playlist"):
+        with self.assertRaises(HomeAssistantError) as raised:
             await handler(self.hass, self.connection, message)
+        self.assertEqual(raised.exception.translation_key, "frame_operation")
         other_api.put_playlist.assert_not_called()
 
     async def test_upload_uses_existing_frame_image_processing(self):
         entry = Mock(entry_id="one", options={panel.CONF_CONTAIN_COLOR: "#000000"})
-        self.hass.config_entries.async_get_entry.return_value = entry
-        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work: work())
+        self.entry.options = entry.options
+        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work, *args: work(*args))
         self.library.async_upload_image = AsyncMock(return_value="/gallerys/travel/test.jpg")
         for framing, size, edge in (
             (None, (480, 800), 0),
@@ -208,30 +216,32 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
                     self.assertEqual(jpeg.getpixel((0, 0)), (edge, edge, edge))
 
     async def test_frame_data_upload_preserves_bytes_and_reports_rejection(self):
-        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work: work())
+        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work, *args: work(*args))
         self.coordinator.async_request_refresh = AsyncMock()
-        self.api.upload_dithered_image_data.side_effect = [True, False]
+        message = "The frame did not respond before the upload timed out."
+        self.api.upload_dithered_image_data.side_effect = [True, False, HomeAssistantError(message)]
         data = b"\xff\x00\x01"
         view = panel.PanelImageUploadView()
-        for accepted in (True, False):
+        for error in (None, "The frame could not accept the pre-dithered data.", message):
             file = FileField("image", "landscape.bin", BytesIO(data), "application/octet-stream", {})
             request = Mock(app={panel.KEY_HASS: self.hass}, post=AsyncMock(return_value={
                 "framing": "dithered", "image": file,
             }))
-            if accepted:
+            if error is None:
                 response = await unwrap(view.post)(view, request, "one")
                 self.assertEqual(response.status, 204)
             else:
-                with self.assertRaises(panel.web.HTTPBadGateway):
+                with self.assertRaises(panel.web.HTTPBadGateway) as raised:
                     await unwrap(view.post)(view, request, "one")
-        self.assertEqual(self.api.upload_dithered_image_data.await_count, 2)
+                self.assertEqual(raised.exception.text, error)
+        self.assertEqual(self.api.upload_dithered_image_data.await_count, 3)
         self.api.upload_dithered_image_data.assert_awaited_with(data, "landscape.bin")
         self.coordinator.async_request_refresh.assert_awaited_once_with()
         self.library.async_upload_image.assert_not_called()
 
     async def test_upload_reports_empty_and_invalid_files_before_contacting_frame(self):
-        self.hass.config_entries.async_get_entry.return_value = Mock(options={})
-        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work: work())
+        self.entry.options = {}
+        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work, *args: work(*args))
         for raw, message in ((b"", "file was empty"), (b"invalid", "7 bytes")):
             with self.subTest(raw=raw):
                 file = FileField("image", "picked.jpg", BytesIO(raw), "image/jpeg", {})
@@ -244,8 +254,8 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
         self.library.async_upload_image.assert_not_called()
 
     async def test_upload_uses_selected_crop_and_returns_preview(self):
-        self.hass.config_entries.async_get_entry.return_value = Mock(options={})
-        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work: work())
+        self.entry.options = {}
+        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work, *args: work(*args))
         path = "/gallerys/travel/test.jpg"
         self.library.async_upload_image = AsyncMock(return_value=path)
         self.library.image.return_value = {"preview": "cached"}
@@ -268,3 +278,99 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
         with Image.open(BytesIO(self.library.async_upload_image.await_args.args[0])) as jpeg:
             self.assertEqual(jpeg.size, (480, 800))
             self.assertEqual(jpeg.getextrema(), ((0, 0), (0, 0), (254, 254)))
+
+    async def test_commands_apply_to_selected_frame(self):
+        for method in ("async_create_gallery", "async_delete_gallery", "async_rename_gallery", "async_delete_images"):
+            setattr(self.library, method, AsyncMock(return_value=True))
+        for method in ("async_add_photo_to_playlist", "async_delete_playlist", "async_start_playlist",
+                       "async_play_from_photo", "async_next_photo", "async_request_refresh"):
+            setattr(self.coordinator, method, AsyncMock(return_value=True))
+        path = "/gallerys/default/a.jpg"
+        self.library.async_delete_images.return_value = {"failed": []}
+        for operation, fields, method, args in [
+            ("create_gallery", {"name": "a"}, self.library.async_create_gallery, ("a",)),
+            ("delete_gallery", {"name": "a"}, self.library.async_delete_gallery, ("a",)),
+            ("rename_gallery", {"name": "a", "label": "Trips"}, self.library.async_rename_gallery, ("a", "Trips")),
+            ("delete_image", {"path": path}, self.library.async_delete_images, ([path],)),
+            ("delete_images", {"paths": [path]}, self.library.async_delete_images, ([path],)),
+            ("show_image", {"path": path}, self.api.show_image, (path,)),
+            ("add_photo_to_playlist", {"name": "A", "path": path}, self.coordinator.async_add_photo_to_playlist, ("A", path, None)),
+            ("delete_playlist", {"name": "A"}, self.coordinator.async_delete_playlist, ("A",)),
+            ("show_playlist", {"name": "A"}, self.coordinator.async_start_playlist, ("A",)),
+            ("play_from_photo", {"name": "A", "index": 1, "path": path}, self.coordinator.async_play_from_photo, ("A", 1, path)),
+            ("next", {}, self.coordinator.async_next_photo, ()),
+        ]:
+            msg = {"entry_id": "one", "id": 1, "update": {"operation": operation, **fields}}
+            await unwrap(panel._ws_update)(self.hass, self.connection, msg)
+            method.assert_awaited_with(*args)
+        self.coordinator.async_request_refresh.assert_awaited_once()
+        for operation, fields, method, key in [
+            ("rename_gallery", {"name": "a", "label": "Trips"}, self.library.async_rename_gallery, "gallery_missing"),
+            ("next", {}, self.coordinator.async_next_photo, "next_photo"),
+        ]:
+            method.return_value = False
+            with self.assertRaises(HomeAssistantError) as raised:
+                await unwrap(panel._ws_update)(self.hass, self.connection, {"entry_id": "one", "id": 1, "update": {"operation": operation, **fields}})
+            self.assertEqual(raised.exception.translation_key, key)
+
+    async def test_playlist_detail_and_errors(self):
+        path = "/gallerys/default/a.jpg"
+        self.coordinator.cached_playlist.return_value = {"name": "All", "list": [None, {}, {"name": path}]}
+        msg = {"id": 3, "name": "All", "entry_id": "one"}
+        with patch.object(panel, "_media_player", return_value=None):
+            await unwrap(panel._ws_playlists)(self.hass, self.connection, msg)
+            items = self.connection.send_result.call_args.args[1]["list"]
+            self.assertEqual(items[-1]["path"], path)
+            self.coordinator.cached_playlist.return_value = None
+            with self.assertRaises(HomeAssistantError):
+                await unwrap(panel._ws_playlists)(self.hass, self.connection, msg)
+        self.assertRaises(panel.vol.Invalid, panel._segment, "../x")
+        self.assertRaises(panel.vol.Invalid, panel._image_path, "/x/y/z")
+        self.hass.config_entries.async_get_entry.return_value = None
+        with self.assertRaises(HomeAssistantError):
+            panel._frame(self.hass, "gone")
+        self.runtime.library = None
+        with self.assertRaises(HomeAssistantError):
+            panel._library(self.runtime)
+
+    async def test_upload_rejects_invalid_fields(self):
+        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work, *args: work(*args))
+        file = FileField("image", "a.jpg", BytesIO(b"jpg"), "image/jpeg", {})
+        for fields in [
+            {}, {"image": file, "gallery": "../outside"}, {"image": file, "gallery": "a", "framing": "bad"},
+            {"image": file, "gallery": "a", "framing": "cover", "crop": "[3, 0, 1]"},
+            {"image": file, "gallery": "a", "framing": "cover", "crop": file},
+        ]:
+            file.file.seek(0)
+            with self.assertRaises(panel.web.HTTPBadRequest):
+                await unwrap(panel.PanelImageUploadView.post)(
+                    panel.PanelImageUploadView(), Mock(app={panel.KEY_HASS: self.hass}, post=AsyncMock(return_value=fields)), "one"
+                )
+        self.library.async_upload_image.assert_not_called()
+
+    async def test_refresh_index_and_gallery_list(self):
+        msg = {"entry_id": "one", "id": 5}
+        self.runtime.async_refresh_library = AsyncMock(return_value=3)
+        await unwrap(panel._ws_refresh)(self.hass, self.connection, {**msg, "initial": True, "wake": False})
+        self.runtime.async_refresh_library.assert_awaited_once_with(wake=False, initial=True)
+        self.connection.send_result.assert_called_with(5, {"missing_previews": 3})
+        self.library.galleries = {"one": {}}
+        self.library.gallery_title.return_value = "My gallery"
+        await unwrap(panel._ws_galleries)(self.hass, self.connection, msg)
+        self.connection.send_result.assert_called_with(5, [{"name": "one", "label": "My gallery"}])
+
+    async def test_preview_requires_loaded_player_and_saved_photo(self):
+        msg = {"entry_id": "one", "id": 4, "path": "/gallerys/one/a.jpg"}
+        self.hass.data[panel.DATA_COMPONENT] = component = Mock()
+        self.enterContext(patch.object(panel.er, "async_get"))
+        entries = self.enterContext(patch.object(panel.er, "async_entries_for_config_entry"))
+        entries.return_value = [Mock(domain="media_player", entity_id="media_player.frame")]
+        self.library.async_refresh_preview = AsyncMock(return_value=False)
+        with self.assertRaises(HomeAssistantError) as error:
+            await unwrap(panel._ws_preview)(self.hass, self.connection, msg)
+        self.assertEqual(error.exception.translation_key, "fetch_preview")
+        component.get_entity.assert_called_once_with("media_player.frame")
+        self.library.async_refresh_preview.assert_awaited_once_with(msg["path"], wake=True)
+        with patch.object(panel.frontend, "async_remove_panel") as remove:
+            panel.async_hide_panel(self.hass)
+            remove.assert_called_once_with(self.hass, panel._PANEL_PATH, warn_if_unknown=False)

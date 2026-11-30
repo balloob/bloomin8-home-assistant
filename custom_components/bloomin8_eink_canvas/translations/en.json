@@ -29,7 +29,7 @@
             },
             "wifi": {
                 "title": "Device setup",
-                "description": "Enter the Wi-Fi network details for this frame. Leave the device name blank to keep its current name.",
+                "description": "Verify that {address} is the Bluetooth address on your frame. Home Assistant sends the Wi-Fi password to this address over an unencrypted Bluetooth connection. Leave the device name blank to keep its current name.",
                 "data": {
                     "name": "Device name",
                     "ssid": "Network name",
@@ -60,6 +60,7 @@
             "wrong_device": "This IP address belongs to a different frame.",
             "frame_unreachable": "Home Assistant connected to the frame over Bluetooth but could not reach it over Wi-Fi.",
             "wifi_join_failed": "Could not verify the frame on this Wi-Fi network. Check the credentials, proxy range, and network access from Home Assistant.",
+            "disable_pull_failed": "The frame joined Wi-Fi, but it did not confirm that scheduled upstream image pulls are off. Try again.",
             "buzzer_update_failed": "Could not turn off the buzzer. Try again or keep it on to finish setup.",
             "name_update_failed": "The frame joined the network, but Home Assistant could not save its name. Try again."
         },
@@ -132,6 +133,305 @@
                     "contain_color": "Background color used when image doesn't fill the screen (contain mode)"
                 }
             }
+        }
+    },
+    "entity": {
+        "button": {
+            "sleep": {
+                "name": "Sleep"
+            },
+            "reboot": {
+                "name": "Reboot"
+            },
+            "clear_screen": {
+                "name": "Clear Screen"
+            },
+            "refresh_info": {
+                "name": "Refresh Info"
+            },
+            "wake": {
+                "name": "Wake"
+            }
+        },
+        "select": {
+            "sleep_duration": {
+                "name": "Sleep Duration"
+            },
+            "max_idle_time": {
+                "name": "Max Idle Time"
+            },
+            "wake_sensitivity": {
+                "name": "Wake Sensitivity"
+            },
+            "ripple_effect": {
+                "name": "Ripple Effect"
+            }
+        },
+        "binary_sensor": {
+            "connectivity": {
+                "name": "Connectivity"
+            }
+        },
+        "sensor": {
+            "last_update": {
+                "name": "Last Update"
+            },
+            "battery": {
+                "name": "Battery"
+            },
+            "free_storage": {
+                "name": "Free storage"
+            },
+            "wifi_ssid": {
+                "name": "WiFi SSID"
+            },
+            "screen_resolution": {
+                "name": "Screen Resolution"
+            }
+        },
+        "update": {
+            "firmware": {
+                "name": "Firmware"
+            }
+        }
+    },
+    "exceptions": {
+        "ripple_source": {
+            "message": "Enter the effect file's URL or path."
+        },
+        "ripple_name": {
+            "message": "Use an effect name of 1 to 32 letters, digits, \"_\" or \"-\"."
+        },
+        "read_ripple": {
+            "message": "Could not read the effect file. Use a /local URL, a URL in allowlist_external_urls, or a path in allowlist_external_dirs."
+        },
+        "ripple_file": {
+            "message": "The effect file is incomplete or larger than 16 MiB uncompressed."
+        },
+        "ripple_screen": {
+            "message": "The effect has {size} bytes, fewer than the {width}x{height} screen's pixels. It was probably made for a smaller frame."
+        },
+        "list_ripples": {
+            "message": "Could not read the frame's effects. The frame may be asleep."
+        },
+        "ripples_full": {
+            "message": "The frame already holds {count} effects, its maximum. Delete one first."
+        },
+        "ripple_rejected": {
+            "message": "The frame rejected the effect (HTTP {status})."
+        },
+        "ripple_timeout": {
+            "message": "The effect upload timed out. The upload outcome is unknown."
+        },
+        "ripple_connection": {
+            "message": "Could not confirm the effect upload due to a connection error."
+        },
+        "activate_ripple": {
+            "message": "{name} was installed but could not be made the active effect."
+        },
+        "select_ripple": {
+            "message": "Could not select the {name} effect."
+        },
+        "delete_ripple": {
+            "message": "The frame could not delete the {name} effect."
+        },
+        "asleep": {
+            "message": "The frame is asleep or unreachable."
+        },
+        "choose_time": {
+            "message": "Choose a time for this photo."
+        },
+        "clear_failed": {
+            "message": "The frame did not confirm that it cleared the screen."
+        },
+        "confirm_position": {
+            "message": "The frame did not confirm photo {position}. Playback may have changed."
+        },
+        "confirm_upload": {
+            "message": "Could not confirm the frame upload after {max_retries} attempts: {reason}"
+        },
+        "delete_photo": {
+            "message": "The frame could not delete the photo."
+        },
+        "empty_batch": {
+            "message": "The batch contains no readable images."
+        },
+        "fetch_preview": {
+            "message": "Could not fetch this photo from the frame."
+        },
+        "frame_action": {
+            "message": "Frame action failed: {detail}"
+        },
+        "frame_data": {
+            "message": "Supply valid base64 frame data."
+        },
+        "frame_operation": {
+            "message": "The frame could not {operation}."
+        },
+        "frame_unavailable": {
+            "message": "This frame is unavailable. Select a configured frame."
+        },
+        "gallery_exists": {
+            "message": "A gallery already uses that name."
+        },
+        "gallery_missing": {
+            "message": "This gallery is no longer in the library."
+        },
+        "image_data": {
+            "message": "Supply image data as base64 or a readable URL."
+        },
+        "image_list": {
+            "message": "Supply a list of images or a single image object."
+        },
+        "image_size": {
+            "message": "This image is too large for the frame. Reduce its dimensions and try again."
+        },
+        "image_source": {
+            "message": "Select an image from a media source or web URL."
+        },
+        "incomplete_batch": {
+            "message": "The frame did not confirm every file in the batch."
+        },
+        "incomplete_gallery": {
+            "message": "The frame could not finish listing gallery {gallery}."
+        },
+        "invalid_frame_data": {
+            "message": "The frame rejected the pre-dithered file."
+        },
+    "raw_upload_rejected": {
+      "message": "The frame rejected the pre-dithered upload (HTTP {status})."
+    },
+    "raw_upload_timeout": {
+      "message": "The pre-dithered upload timed out. The upload outcome is unknown."
+    },
+    "raw_upload_connection": {
+      "message": "Could not confirm the pre-dithered upload due to a connection error."
+    },
+        "invalid_logs": {
+            "message": "The frame returned an invalid log list."
+        },
+        "invalid_playlist": {
+            "message": "The frame reported an invalid playlist."
+        },
+        "library_unavailable": {
+            "message": "The frame's library is unavailable."
+        },
+        "list_galleries": {
+            "message": "Could not read the frame's galleries."
+        },
+        "list_logs": {
+            "message": "The frame could not list its logs."
+        },
+        "list_playlists": {
+            "message": "Could not read the frame's playlists."
+        },
+        "load_image": {
+            "message": "Failed to load image: {media_id}"
+        },
+        "load_playlist": {
+            "message": "Refresh the library to load this playlist."
+        },
+        "media_type": {
+            "message": "Only images and playlists are supported, got: {media_type}"
+        },
+        "next_photo": {
+            "message": "The frame could not advance to the next image."
+        },
+        "no_frames": {
+            "message": "No BLOOMIN8 frame is loaded."
+        },
+        "play_media": {
+            "message": "Error playing media: {err}"
+        },
+        "play_position": {
+            "message": "The frame could not play photo {position}."
+        },
+        "playlist_changed": {
+            "message": "The playlist changed. Refresh the library and select the photo again."
+        },
+        "playlist_photo": {
+            "message": "Invalid playlist photo."
+        },
+        "playlist_unavailable": {
+            "message": "Playlist is unavailable in the frame library cache"
+        },
+        "read_gallery": {
+            "message": "Could not read gallery {gallery}."
+        },
+        "read_image": {
+            "message": "Could not read the selected image."
+        },
+        "read_playlist": {
+            "message": "Could not read playlist {name}."
+        },
+        "read_playlist_failed": {
+            "message": "Could not read the playlist from the frame."
+        },
+        "reboot_failed": {
+            "message": "Frame reboot command failed"
+        },
+        "refresh_failed": {
+            "message": "Could not refresh frame information"
+        },
+        "save_playlist": {
+            "message": "The frame could not save the playlist."
+        },
+        "select_image": {
+            "message": "Select an image or enter its URL."
+        },
+        "select_images": {
+            "message": "Select at least one image."
+        },
+        "skipped_images": {
+            "message": "Uploaded the readable images and skipped {skipped} invalid items."
+        },
+        "sleep_failed": {
+            "message": "Could not send Sleep over Wi-Fi. The frame may already be asleep."
+        },
+        "start_playlist": {
+            "message": "Could not start the playlist"
+        },
+        "invalid_name": {
+            "message": "Use a single gallery name or filename without path separators."
+        },
+        "target_frame": {
+            "message": "Select a loaded BLOOMIN8 frame."
+        },
+        "unknown_operation": {
+            "message": "Unknown frame operation."
+        },
+        "update_setting": {
+            "message": "The frame could not save this setting."
+        },
+        "upload_file": {
+            "message": "Upload failed: {filename}"
+        },
+        "upload_image": {
+            "message": "Frame rejected the image upload."
+        },
+        "upload_rejected": {
+            "message": "Frame rejected the upload (HTTP {status})."
+        },
+        "wake_failed": {
+            "message": "Could not wake the frame or keep it awake"
+        },
+        "invalid_setting": {
+            "message": "Choose one of the available settings."
+        },
+        "first_contact": {
+            "message": "Home Assistant could not contact the frame. Wake it and check its network connection."
+        },
+        "show_photo": {
+            "message": "The frame could not display this photo."
+        },
+        "frame_resolution": {
+            "message": "Home Assistant could not read the frame resolution."
+        }
+    },
+    "issues": {
+        "bluetooth_missing": {
+            "title": "Set up Bluetooth to wake the frame",
+            "description": "Home Assistant could not wake the frame because Bluetooth is unavailable. Set up the Bluetooth integration and a connectable proxy within range of the frame."
         }
     }
 }

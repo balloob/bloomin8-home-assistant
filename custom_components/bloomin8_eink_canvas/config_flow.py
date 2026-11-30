@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from typing import Any
-import voluptuous as vol
 
 from homeassistant.components import bluetooth
 from homeassistant import config_entries, data_entry_flow
@@ -14,6 +13,8 @@ from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import selector
 
+from . import EinkCanvasConfigEntry
+from .schema import vol
 from .api_client import EinkCanvasApiClient
 from .ble_wake import async_ble_wake
 from .const import (
@@ -38,7 +39,6 @@ from .const import (
     CONTAIN_COLORS,
     ERROR_CANNOT_CONNECT,
     BLE_MANUFACTURER_ID,
-    BLE_SERVICE_UUIDS,
 )
 
 MANUAL_NETWORK = "__bloomin8_enter_wifi_network_manually__"  # Longer than a 32-byte SSID.
@@ -62,21 +62,8 @@ class _DiscoveredCandidate:
 
 
 def _is_probably_bloomin8(service_info: bluetooth.BluetoothServiceInfoBleak) -> bool:
-    """Best-effort check if a discovered BLE device looks like a Bloomin8 Canvas."""
-    # Prefer stable identifiers from the advertisement payload.
-    manufacturer_data = getattr(service_info, "manufacturer_data", None) or {}
-    payload = manufacturer_data.get(BLE_MANUFACTURER_ID, b"")
-    if payload[6:10] == b"BATT":
-        return True
-
-    uuids = {u.lower() for u in (service_info.service_uuids or [])}
-    if any(candidate.lower() in uuids for candidate in BLE_SERVICE_UUIDS):
-        return True
-
-    # Very conservative fallback: some devices may not advertise service UUIDs
-    # reliably, but typically include a brand prefix in the name.
-    name = (service_info.name or "").strip().lower()
-    return name.startswith("bloomin8")
+    payload = service_info.manufacturer_data.get(BLE_MANUFACTURER_ID, b"")
+    return payload[6:10] == b"BATT"
 
 
 async def _read_frame(hass: HomeAssistant, host: str) -> _DiscoveredCandidate | None:
@@ -128,7 +115,7 @@ class EinkDisplayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     @staticmethod
     @callback
     def async_get_options_flow(
-        config_entry: config_entries.ConfigEntry,
+        config_entry: EinkCanvasConfigEntry,
     ) -> config_entries.OptionsFlow:
         return FrameOptionsFlow()
 
@@ -240,12 +227,7 @@ class EinkDisplayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             result = await async_ble_wake(self.hass, self._ble_address, scan_wifi=True)
             strongest_first = sorted(result.networks or [], key=lambda item: item[1], reverse=True)
             self._wifi_networks = list(dict.fromkeys(name for name, _ in strongest_first if name))
-        conditional = getattr(data_entry_flow, "Required", None)
         suggested = {}
-        if self._reported_ssid:
-            suggested["ssid"] = self._reported_ssid
-            if conditional and self._wifi_networks and self._reported_ssid not in self._wifi_networks:
-                suggested.update(ssid=MANUAL_NETWORK, manual_ssid=self._reported_ssid)
         if user_input is not None:
             suggested = {key: value for key, value in user_input.items() if key != "password"}
             ssid = user_input["manual_ssid"] if user_input["ssid"] == MANUAL_NETWORK else user_input["ssid"]
@@ -267,7 +249,15 @@ class EinkDisplayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     frame.name = name
                     return await self._finish(frame, wifi_provisioned=True)
                 errors["base"] = "name_update_failed"
-        fields = {vol.Optional(CONF_NAME): str}
+        return self._show_wifi_form(errors, suggested)
+
+    def _show_wifi_form(self, errors: dict[str, str], suggested: dict[str, Any]) -> ConfigFlowResult:
+        conditional = getattr(data_entry_flow, "Required", None)
+        if "ssid" not in suggested and self._reported_ssid:
+            suggested["ssid"] = self._reported_ssid
+            if conditional and self._wifi_networks and self._reported_ssid not in self._wifi_networks:
+                suggested.update(ssid=MANUAL_NETWORK, manual_ssid=self._reported_ssid)
+        fields: dict[Any, Any] = {vol.Optional(CONF_NAME): str}
         if self._wifi_networks:
             options = [selector.SelectOptionDict(value=name, label=name) for name in self._wifi_networks]
             if conditional:
@@ -284,7 +274,7 @@ class EinkDisplayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
         schema = vol.Schema(fields)
         return self.async_show_form(
-            step_id="wifi", errors=errors,
+            step_id="wifi", errors=errors, description_placeholders={"address": self._ble_address or ""},
             data_schema=self.add_suggested_values_to_schema(
                 schema, suggested
             ),
@@ -309,11 +299,11 @@ class EinkDisplayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return await self._host_form("manual", None, already_woken=True)
 
     async def _finish(
-        self, frame: _DiscoveredCandidate, entry: config_entries.ConfigEntry | None = None,
+        self, frame: _DiscoveredCandidate, entry: EinkCanvasConfigEntry | None = None,
         *, wifi_provisioned: bool = False, buzzer_action: str | None = None,
     ) -> ConfigFlowResult:
         title = frame.name or DEFAULT_NAME
-        data = {CONF_HOST: frame.host, CONF_NAME: title, CONF_MAC_ADDRESS: frame.bt_mac_norm}
+        data: dict[str, Any] = {CONF_HOST: frame.host, CONF_NAME: title, CONF_MAC_ADDRESS: frame.bt_mac_norm}
         if (
             frame.bt_mac_norm in self._bluetooth_addresses
             or frame.bt_mac_norm == self._ble_address
@@ -339,6 +329,12 @@ class EinkDisplayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return self.async_update_reload_and_abort(
                 entry, unique_id=frame.bt_mac_norm, title=title, data_updates=data
             )
+        if wifi_provisioned and buzzer_action is None:
+            api = EinkCanvasApiClient(self.hass, frame.host)
+            if not await api.async_disable_upstream_pull():
+                self._joined_host = frame.host
+                self._reported_ssid = frame.ssid
+                return self._show_wifi_form({"base": "disable_pull_failed"}, {CONF_NAME: frame.name})
         if frame.beep_on and buzzer_action is None:
             self._pending_buzzer = (frame, wifi_provisioned)
             return await self.async_step_buzzer()
@@ -384,7 +380,7 @@ class EinkDisplayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self,
         step: str,
         user_input: dict[str, Any] | None,
-        entry: config_entries.ConfigEntry | None = None,
+        entry: EinkCanvasConfigEntry | None = None,
         *,
         already_woken: bool = False,
     ) -> ConfigFlowResult:

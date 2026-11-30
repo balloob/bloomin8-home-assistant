@@ -1,16 +1,18 @@
 import gzip
+import json
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
-import voluptuous as vol
-
+from aiohttp import ClientSession, web
+from aiohttp.test_utils import TestServer
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
+from http_fixtures import set_body
 from custom_components import bloomin8_eink_canvas as integration
-from custom_components.bloomin8_eink_canvas import api_client, select
+from custom_components.bloomin8_eink_canvas import api_client, media_input, select
 from custom_components.bloomin8_eink_canvas import coordinator as coordinator_module
 
 LISTING = {
@@ -20,62 +22,84 @@ LISTING = {
 }
 
 
-def _client():
-    session = MagicMock()
-    with patch.object(api_client, "async_get_clientsession", return_value=session):
-        api = api_client.EinkCanvasApiClient(Mock(), "frame.local")
-    api.async_ensure_awake = AsyncMock(return_value=True)
-    return api, session
+class RippleHttpTests(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.status = 200
+        self.payload = LISTING
+        self.requests = []
 
+        async def handle(request):
+            self.requests.append((request.method, request.path, dict(request.query), await request.read()))
+            return web.json_response(self.payload, status=self.status)
 
-def _reply(method, *, status=200, json=None, text=""):
-    method.return_value.__aenter__.return_value = Mock(
-        status=status, json=AsyncMock(return_value=json), text=AsyncMock(return_value=text)
-    )
+        app = web.Application()
+        app.router.add_route("*", "/{tail:.*}", handle)
+        self.server = await self.enterAsyncContext(TestServer(app))
+        self.session = await self.enterAsyncContext(ClientSession())
+        self.api = api_client.EinkCanvasApiClient(Mock(), f"{self.server.host}:{self.server.port}", session=self.session)
+        self.api.async_ensure_awake = AsyncMock(return_value=True)
 
-
-def _form_field(form):
-    options, _headers, value = form._fields[0]
-    return options["name"], options["filename"], value
-
-
-class RippleApiTests(IsolatedAsyncioTestCase):
     async def test_list_select_and_delete_requests(self):
-        api, session = _client()
-        _reply(session.get, json=LISTING)
-        self.assertEqual(await api.get_ripples(), LISTING)
-        self.assertEqual(session.get.call_args.args[0], "http://frame.local/ripple/list")
-        _reply(session.get, json={"current": None, "items": "none"})
-        self.assertIsNone(await api.get_ripples(wake=False))
+        self.assertEqual(await self.api.get_ripples(), LISTING)
+        self.assertEqual(self.requests[-1][:2], ("GET", "/ripple/list"))
+        self.api.async_ensure_awake.assert_awaited_once()
+        for payload in ({"current": None, "items": "none"}, {"current": 3, "items": []}, ["Rain_Curtain"]):
+            self.payload = payload
+            self.assertIsNone(await self.api.get_ripples(wake=False))
+        self.api.async_ensure_awake.assert_awaited_once()
 
-        _reply(session.put)
-        self.assertTrue(await api.set_current_ripple(None))
-        self.assertEqual(session.put.call_args.args[0], "http://frame.local/ripple/current")
-        self.assertEqual(session.put.call_args.kwargs["json"], {"name": None})
-        _reply(session.put, status=500)
-        self.assertFalse(await api.set_current_ripple("Rain_Curtain"))
+        self.assertTrue(await self.api.set_current_ripple(None))
+        method, path, _query, body = self.requests[-1]
+        self.assertEqual((method, path, json.loads(body)), ("PUT", "/ripple/current", {"name": None}))
+        self.assertTrue(await self.api.delete_ripple("Logo_Ripple"))
+        self.assertEqual(self.requests[-1][:3], ("DELETE", "/ripple", {"name": "Logo_Ripple"}))
 
-        _reply(session.delete)
-        self.assertTrue(await api.delete_ripple("Logo_Ripple"))
-        self.assertEqual(session.delete.call_args.args[0], "http://frame.local/ripple")
-        self.assertEqual(session.delete.call_args.kwargs["params"], {"name": "Logo_Ripple"})
+        self.status = 500
+        self.assertIsNone(await self.api.get_ripples())
+        self.assertFalse(await self.api.set_current_ripple("Rain_Curtain"))
+        self.assertFalse(await self.api.delete_ripple("Logo_Ripple"))
+
+        for method in ("get", "put", "delete"):
+            with self.subTest(method), patch.object(self.session, method, side_effect=OSError()):
+                self.assertIsNone(await self.api.get_ripples())
+                self.assertFalse(await self.api.set_current_ripple(None))
+                self.assertFalse(await self.api.delete_ripple("Logo_Ripple"))
 
     async def test_upload_sends_gzip_like_the_app_and_raw_like_the_default_install(self):
-        api, session = _client()
-        _reply(session.put)
         packed = gzip.compress(b"map")
-        await api.upload_ripple("Wave", packed)
-        self.assertEqual(session.put.call_args.args[0], "http://frame.local/ripple")
-        self.assertEqual(session.put.call_args.kwargs["params"], {"name": "Wave", "encoding": "gzip"})
-        self.assertEqual(_form_field(session.put.call_args.kwargs["data"]), ("ripple", "Wave.bin.gz", packed))
+        await self.api.upload_ripple("Wave", packed)
+        method, path, query, body = self.requests[-1]
+        self.assertEqual((method, path, query), ("PUT", "/ripple", {"name": "Wave", "encoding": "gzip"}))
+        self.assertIn(b'name="ripple"', body)
+        self.assertIn(b'filename="Wave.bin.gz"', body)
+        self.assertIn(packed, body)
 
-        await api.upload_ripple("Wave", b"map")
-        self.assertEqual(session.put.call_args.kwargs["params"], {"name": "Wave"})
-        self.assertEqual(_form_field(session.put.call_args.kwargs["data"]), ("file", "Wave.bin", b"map"))
+        await self.api.upload_ripple("Wave", b"map")
+        method, path, query, body = self.requests[-1]
+        self.assertEqual((method, path, query), ("PUT", "/ripple", {"name": "Wave"}))
+        self.assertIn(b'name="file"', body)
+        self.assertIn(b'filename="Wave.bin"', body)
+        self.assertIn(b"\r\n\r\nmap\r\n", body)
 
-        _reply(session.put, status=400, text="Bad gzip ripple")
-        with self.assertRaisesRegex(HomeAssistantError, "Bad gzip ripple"):
-            await api.upload_ripple("Wave", packed)
+        self.status = 400
+        with self.assertRaises(HomeAssistantError) as raised:
+            await self.api.upload_ripple("Wave", packed)
+        self.assertEqual(raised.exception.translation_key, "ripple_rejected")
+        self.assertEqual(raised.exception.translation_placeholders, {"status": "400"})
+
+        sent = len(self.requests)
+        for awake, key in ((False, "asleep"), (OSError(), "wake_failed")):
+            self.api.async_ensure_awake = AsyncMock(side_effect=[awake])
+            with self.assertRaises(HomeAssistantError) as raised:
+                await self.api.upload_ripple("Wave", packed)
+            self.assertEqual(raised.exception.translation_key, key)
+        self.assertEqual(len(self.requests), sent)
+
+        self.api.async_ensure_awake = AsyncMock(return_value=True)
+        for error, key in ((TimeoutError(), "ripple_timeout"), (OSError(), "ripple_connection")):
+            with patch.object(self.session, "put", side_effect=error), self.assertRaises(HomeAssistantError) as raised:
+                await self.api.upload_ripple("Wave", packed)
+            self.assertEqual(raised.exception.translation_key, key)
 
 
 class RippleCoordinatorTests(IsolatedAsyncioTestCase):
@@ -110,11 +134,11 @@ class RippleCoordinatorTests(IsolatedAsyncioTestCase):
         await coord._read_frame(wake=False)
         self.assertEqual(coord._api.get_ripples.await_count, 3)
 
-        cached = coord._cache_contents()
-        restored = self._coordinator(cached)
+        coord.data = {"ripple": "Rain_Curtain", "sta_ssid": "Home"}
+        restored = self._coordinator(coord._cache_contents())
         await restored.async_load_cached_data()
         self.assertEqual(restored.ripples, ["Logo_Ripple", "Rain_Curtain"])
-        self.assertNotIn("_ripple_cache", restored.data)
+        self.assertEqual(restored.data, {"ripple": "Rain_Curtain"})
 
     async def test_refresh_publishes_the_active_effect(self):
         coord = self._coordinator()
@@ -137,6 +161,7 @@ class RippleSelectTests(IsolatedAsyncioTestCase):
         add = Mock()
         await select.async_setup_entry(Mock(), entry, add)
         effect = add.call_args.args[0][-1]
+        self.assertEqual(effect.translation_key, "ripple_effect")
         self.assertTrue(effect.available)
         self.assertEqual(effect.options, ["Off", "Logo_Ripple", "Rain_Curtain"])
         self.assertEqual(effect.current_option, "Rain_Curtain")
@@ -144,6 +169,10 @@ class RippleSelectTests(IsolatedAsyncioTestCase):
         await effect.async_select_option("Off")
         api.set_current_ripple.assert_awaited_once_with(None)
         coordinator.async_set_updated_data.assert_called_with({"ripple": None})
+        with self.assertRaises(ServiceValidationError) as raised:
+            await effect.async_select_option("Not_Installed")
+        self.assertEqual(raised.exception.translation_key, "invalid_setting")
+        api.set_current_ripple.assert_awaited_once()
 
         coordinator.data = {"ripple": None}
         self.assertEqual(effect.current_option, "Off")
@@ -152,8 +181,9 @@ class RippleSelectTests(IsolatedAsyncioTestCase):
         self.assertEqual(effect.options, ["Off", "Unlisted"])
 
         api.set_current_ripple.return_value = False
-        with self.assertRaises(HomeAssistantError):
+        with self.assertRaises(HomeAssistantError) as raised:
             await effect.async_select_option("Unlisted")
+        self.assertEqual(raised.exception.translation_key, "select_ripple")
 
         coordinator.data = {"battery": 80}
         self.assertFalse(effect.available)
@@ -161,91 +191,102 @@ class RippleSelectTests(IsolatedAsyncioTestCase):
 
 
 class RippleActionTests(IsolatedAsyncioTestCase):
-    def _setup(self):
-        hass = Mock()
-        hass.async_add_executor_job = AsyncMock(side_effect=lambda fn, *args: fn(*args))
-        hass.config.is_allowed_path.return_value = True
-        api = AsyncMock()
-        api.get_ripples.return_value = LISTING
-        coordinator = Mock(data={"width": 4, "height": 2}, async_refresh_ripples=AsyncMock())
-        hass.config_entries.async_entries.return_value = [Mock(entry_id="frame")]
-        hass.data = {integration.DOMAIN: {"frame": Mock(api_client=api, coordinator=coordinator)}}
-        integration._register_services(hass)
-        actions = {
-            call.args[1]: (call.args[2], call.kwargs["schema"])
-            for call in hass.services.async_register.call_args_list
+    async def asyncSetUp(self):
+        self.hass = Mock(async_add_executor_job=AsyncMock(side_effect=lambda fn, *args: fn(*args)))
+        self.hass.async_run_hass_job.side_effect = lambda job, call: job.target(call)
+        self.hass.config.components = set()
+        self.hass.config.is_allowed_path.return_value = True
+        self.hass.config.is_allowed_external_url.return_value = False
+        self.enterContext(patch.object(integration, "async_extract_config_entry_ids", return_value={"one"}))
+        with patch("custom_components.bloomin8_eink_canvas.panel.async_setup_panel"):
+            self.assertTrue(await integration.async_setup(self.hass, {}))
+        self.actions = {
+            call.args[1]: (call.args[2], call.args[3])
+            for call in self.hass.services.async_register.call_args_list
         }
-        return hass, api, coordinator, actions
+        entry = Mock(entry_id="one", title="Living Room", options={})
+        self.hass.config_entries.async_loaded_entries.return_value = [entry]
+        self.api = entry.runtime_data.api_client = AsyncMock()
+        self.api.get_ripples.return_value = LISTING
+        self.coordinator = entry.runtime_data.coordinator = AsyncMock(data={"width": 4, "height": 2})
+        self.directory = Path(self.enterContext(TemporaryDirectory()))
+
+    async def invoke(self, action, **data):
+        handler, schema = self.actions[action]
+        await handler(Mock(data=schema({"device_id": ["one"], **data}), hass=self.hass, context=Mock(user_id=None)))
+
+    def effect_file(self, content, name="Effect.gz"):
+        path = self.directory / name
+        path.write_bytes(content)
+        return str(path)
+
+    async def assert_refused(self, key, action="upload_ripple", **data):
+        with self.assertRaises(HomeAssistantError) as raised:
+            await self.invoke(action, **data)
+        self.assertEqual(raised.exception.translation_key, key)
+        return raised.exception
 
     async def test_upload_from_a_file_and_activate(self):
-        hass, api, coordinator, actions = self._setup()
-        upload, schema = actions["upload_ripple"]
         packed = gzip.compress(bytes(8))
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "Wave_Ripple.bin.gz"
-            path.write_bytes(packed)
-            with self.assertRaises(vol.Invalid):
-                schema({"file_path": str(path), "url": "/local/x.gz"})
-            await upload(Mock(data=schema({"file_path": str(path), "activate": True})))
-            api.upload_ripple.assert_awaited_once_with("Wave_Ripple", packed)
-            api.set_current_ripple.assert_awaited_once_with("Wave_Ripple")
-            coordinator.async_refresh_ripples.assert_awaited_once_with(wake=False)
+        path = self.effect_file(packed, "Wave_Ripple.bin.gz")
+        await self.invoke("upload_ripple", file_path=path, activate=True)
+        self.api.upload_ripple.assert_awaited_once_with("Wave_Ripple", packed)
+        self.api.set_current_ripple.assert_awaited_once_with("Wave_Ripple")
+        self.coordinator.async_refresh_ripples.assert_awaited_once_with(wake=False)
 
-            await upload(Mock(data=schema({"file_path": str(path), "name": "Second"})))
-            api.upload_ripple.assert_awaited_with("Second", packed)
-            self.assertEqual(api.set_current_ripple.await_count, 1)
+        await self.invoke("upload_ripple", file_path=path, name="Second")
+        self.api.upload_ripple.assert_awaited_with("Second", packed)
+        self.assertEqual(self.api.set_current_ripple.await_count, 1)
 
-            hass.config.is_allowed_path.return_value = False
-            with self.assertRaisesRegex(ServiceValidationError, "allowlist_external_dirs"):
-                await upload(Mock(data=schema({"file_path": str(path)})))
+        self.api.set_current_ripple.return_value = False
+        error = await self.assert_refused("activate_ripple", file_path=path, activate=True)
+        self.assertEqual(error.translation_placeholders, {"name": "Wave_Ripple"})
 
-    async def test_upload_from_a_home_assistant_url(self):
-        _hass, api, _coordinator, actions = self._setup()
-        upload, schema = actions["upload_ripple"]
+        self.hass.config.is_allowed_path.return_value = False
+        await self.assert_refused("read_ripple", file_path=path)
+        await self.assert_refused("read_ripple", file_path=str(self.directory / "missing.gz"))
+
+    async def test_upload_from_a_home_assistant_or_allowlisted_url(self):
         session = MagicMock()
-        session.get.return_value.__aenter__.return_value = Mock(status=200, read=AsyncMock(return_value=bytes(8)))
+        response = set_body(Mock(status=200), bytes(8))
+        session.get.return_value.__aenter__.return_value = response
         with (
-            patch.object(integration, "async_get_clientsession", return_value=session),
+            patch.object(media_input, "async_get_clientsession", return_value=session),
             patch.object(integration, "async_process_play_media_url", side_effect=lambda hass, url: f"http://ha{url}"),
         ):
-            await upload(Mock(data=schema({"url": "/local/ripples/Heart_Ripple28.gz"})))
-        self.assertEqual(session.get.call_args.args[0], "http://ha/local/ripples/Heart_Ripple28.gz")
-        api.upload_ripple.assert_awaited_once_with("Heart_Ripple28", bytes(8))
+            await self.invoke("upload_ripple", url="/local/ripples/Heart_Ripple28.gz")
+            self.assertEqual(str(session.get.call_args.args[0]), "http://ha/local/ripples/Heart_Ripple28.gz")
+            self.api.upload_ripple.assert_awaited_once_with("Heart_Ripple28", bytes(8))
+
+            await self.assert_refused("read_ripple", url="https://example.com/Web.gz")
+            self.hass.config.is_allowed_external_url.return_value = True
+            await self.invoke("upload_ripple", url="https://example.com/Web.gz")
+            self.assertEqual(str(session.get.call_args.args[0]), "https://example.com/Web.gz")
+            self.api.upload_ripple.assert_awaited_with("Web", bytes(8))
 
     async def test_upload_refuses_files_the_frame_cannot_use(self):
-        _hass, api, _coordinator, actions = self._setup()
-        upload, schema = actions["upload_ripple"]
-        with TemporaryDirectory() as directory:
-            def call(content, **fields):
-                path = Path(directory) / "Effect.gz"
-                path.write_bytes(content)
-                return upload(Mock(data=schema({"file_path": str(path), **fields})))
+        await self.assert_refused("ripple_source")
+        await self.assert_refused("ripple_name", file_path=self.effect_file(bytes(8)), name="has space")
+        error = await self.assert_refused("ripple_screen", file_path=self.effect_file(gzip.compress(bytes(7))))
+        self.assertEqual(error.translation_placeholders, {"size": "7", "width": "4", "height": "2"})
+        await self.assert_refused("ripple_file", file_path=self.effect_file(gzip.compress(bytes(8))[:-6]))
+        with patch.object(integration, "_MAX_RIPPLE_BYTES", 7):
+            await self.assert_refused("ripple_file", file_path=self.effect_file(bytes(8)))
 
-            for content, fields, message in (
-                (gzip.compress(bytes(7)), {}, "smaller frame"),
-                (gzip.compress(bytes(8))[:-6], {}, "incomplete"),
-                (bytes(8), {"name": "has space"}, "effect name"),
-            ):
-                with self.subTest(message), self.assertRaisesRegex(ServiceValidationError, message):
-                    await call(content, **fields)
+        self.api.get_ripples.return_value = {"current": None, "max": 2, "items": LISTING["items"]}
+        error = await self.assert_refused("ripples_full", file_path=self.effect_file(bytes(8)))
+        self.assertEqual(error.translation_placeholders, {"count": "2"})
+        self.api.upload_ripple.assert_not_awaited()
+        await self.invoke("upload_ripple", file_path=self.effect_file(bytes(8)), name="Logo_Ripple")
+        self.api.upload_ripple.assert_awaited_once_with("Logo_Ripple", bytes(8))
 
-            api.get_ripples.return_value = {"current": None, "max": 2, "items": LISTING["items"]}
-            with self.assertRaisesRegex(ServiceValidationError, "Delete one first"):
-                await call(bytes(8))
-            api.upload_ripple.assert_not_awaited()
-            await call(bytes(8), name="Logo_Ripple")
-            api.upload_ripple.assert_awaited_once_with("Logo_Ripple", bytes(8))
-
-            api.get_ripples.return_value = None
-            with self.assertRaisesRegex(HomeAssistantError, "asleep"):
-                await call(bytes(8))
+        self.api.get_ripples.return_value = None
+        await self.assert_refused("list_ripples", file_path=self.effect_file(bytes(8)))
 
     async def test_delete_effect(self):
-        _hass, api, coordinator, actions = self._setup()
-        delete, schema = actions["delete_ripple"]
-        await delete(Mock(data=schema({"name": "Logo_Ripple"})))
-        api.delete_ripple.assert_awaited_once_with("Logo_Ripple")
-        coordinator.async_refresh_ripples.assert_awaited_once_with(wake=False)
-        api.delete_ripple.return_value = False
-        with self.assertRaisesRegex(HomeAssistantError, "could not delete"):
-            await delete(Mock(data=schema({"name": "Logo_Ripple"})))
+        await self.invoke("delete_ripple", name="Logo_Ripple")
+        self.api.delete_ripple.assert_awaited_once_with("Logo_Ripple")
+        self.coordinator.async_refresh_ripples.assert_awaited_once_with(wake=False)
+        self.api.delete_ripple.return_value = False
+        error = await self.assert_refused("delete_ripple", action="delete_ripple", name="Logo_Ripple")
+        self.assertEqual(error.translation_placeholders, {"name": "Logo_Ripple"})

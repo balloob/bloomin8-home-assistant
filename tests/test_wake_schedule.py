@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
 from homeassistant.exceptions import HomeAssistantError
 
+from http_fixtures import json_response
 from custom_components.bloomin8_eink_canvas import coordinator as module
 from custom_components.bloomin8_eink_canvas.api_client import EinkCanvasApiClient
 
@@ -30,16 +31,17 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
             call.get_playlist("All"), call.show_playlist("All"), call.show_next(),
             call.show_next(), call.get_device_info(wake=False),
         ])
-        with self.assertRaisesRegex(module.HomeAssistantError, "playlist changed"):
+        with self.assertRaises(module.HomeAssistantError) as raised:
             await coord.async_play_from_photo("All", 1, a)
+        self.assertEqual(raised.exception.translation_key, "playlist_changed")
         coord._api.show_playlist.assert_awaited_once()
 
     async def test_play_from_photo_reports_where_playback_stopped(self):
         paths = ["/gallerys/default/a.jpg", "/gallerys/default/b.jpg", "/gallerys/default/c.jpg"]
         info = {"image": paths[0], "playlist": "All", "play_type": 2}
         for accepted, count, error in [
-            (False, 1, "could not play photo 2"),
-            (True, 2, "did not confirm photo 3"),
+            (False, 1, "play_position"),
+            (True, 2, "confirm_position"),
         ]:
             with self.subTest(accepted=accepted):
                 coord = self._coordinator()
@@ -48,9 +50,11 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
                 coord._api.get_device_info.return_value = info
                 with (
                     patch.object(coord, "async_set_updated_data") as publish,
-                    self.assertRaisesRegex(module.HomeAssistantError, error),
+                    self.assertRaises(module.HomeAssistantError) as raised,
                 ):
                     await coord.async_play_from_photo("All", 2, paths[2])
+                self.assertEqual(raised.exception.translation_key, error)
+                self.assertEqual(raised.exception.translation_placeholders, {"position": str(count + 1)})
                 self.assertEqual(coord._api.show_next.await_count, count)
                 coord._api.get_device_info.assert_awaited_once_with(wake=False)
                 publish.assert_called_once_with(info)
@@ -141,17 +145,15 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
         api = object.__new__(EinkCanvasApiClient)
         api._host = "frame.local"
         api._session = MagicMock()
-        reply = Mock(status=200, json=AsyncMock())
-        api._session.get.return_value.__aenter__.return_value = reply
         for settings, expected in [
             ({"upstream_on": True, "next_cron_time": 1800000000}, 1800000000),
             ({"upstream_on": False, "next_cron_time": 1800000000}, 0),
             ({"upstream_on": True, "next_cron_time": 0}, 0),
             ({"next_time": 1800000000}, None),
         ]:
-            reply.json.return_value = settings
+            api._session.get.return_value.__aenter__.return_value = json_response(settings)
             self.assertEqual(await api.get_next_pull_wake(), expected)
-        api._session.get.assert_called_with("http://frame.local/upstream/pull_settings")
+        api._session.get.assert_called_with("http://frame.local/upstream/pull_settings", allow_redirects=False, auto_decompress=False)
 
     async def test_schedule_replacement_and_sleeping_frame(self):
         coord = self._coordinator()
@@ -265,11 +267,13 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
         coord._playlist_details["Daily"] = original
         path = "/gallerys/b/two.jpg"
         coord._api.put_playlist.return_value = False
-        with self.assertRaisesRegex(HomeAssistantError, "Choose a time"):
+        with self.assertRaises(HomeAssistantError) as raised:
             await coord.async_add_photo_to_playlist("Daily", path, None)
+        self.assertEqual(raised.exception.translation_key, "choose_time")
         coord._api.put_playlist.assert_not_called()
-        with self.assertRaisesRegex(HomeAssistantError, "could not save"):
+        with self.assertRaises(HomeAssistantError) as raised:
             await coord.async_add_photo_to_playlist("Daily", path, "12:30:00")
+        self.assertEqual(raised.exception.translation_key, "save_playlist")
         coord._api.put_playlist.assert_awaited_once_with({**original, "list": [{"name": path, "time": "12:30:00"}]})
         self.assertEqual(coord.cached_playlist("Daily"), original)
 
@@ -278,10 +282,62 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
         api._host = "frame.local"
         api._session = MagicMock()
         api.async_ensure_awake = AsyncMock()
-        reply = Mock(status=200, json=AsyncMock(return_value=[]))
+        reply = json_response([])
         api._session.get.return_value.__aenter__.return_value = reply
 
         self.assertEqual(await api.get_playlists(wake=False), [])
         reply.status = 503
         self.assertIsNone(await api.get_playlists(wake=False))
         api.async_ensure_awake.assert_not_awaited()
+
+    async def test_playlist_commands_with_missing_and_invalid_definitions(self):
+        coord = self._coordinator()
+        coord._api.show_playlist.return_value = coord._api.show_next.return_value = False
+        self.assertFalse(await coord.async_start_playlist("Gone"))
+        self.assertFalse(await coord.async_next_photo())
+        coord._api.get_playlist.return_value = None
+        with self.assertRaises(HomeAssistantError):
+            await coord.async_play_from_photo("Gone", 0, "a")
+        with self.assertRaises(HomeAssistantError):
+            await coord.async_add_photo_to_playlist("Gone", "a", None)
+        coord._playlist_details["Bad"] = {"list": [None]}
+        with self.assertRaises(HomeAssistantError):
+            await coord.async_add_photo_to_playlist("Bad", "a", None)
+        coord._api.get_playlists.return_value = None
+        with self.assertRaises(HomeAssistantError):
+            await coord.async_refresh_playlists()
+        coord._api.get_playlists.return_value = [{"name": "Gone"}]
+        with self.assertRaises(HomeAssistantError):
+            await coord.async_refresh_playlists()
+        coord._api.get_device_info.return_value = None
+        coord._api.show_next.return_value = True
+        self.assertTrue(await coord.async_next_photo())
+        self.assertEqual(coord._playlist_deadline, 0)
+
+    def test_invalid_or_incomplete_clocks(self):
+        from custom_components.bloomin8_eink_canvas.playlist_timing import position_at
+        for playlist in ({"list": []}, {"type": "time", "list": [{"name": "a", "time": "invalid"}]}):
+            self.assertIsNone(position_at(playlist, 0, 0, 1000))
+
+    async def test_restore_scrubs_network_identity_and_bounds_deadlines(self):
+        coord = self._coordinator()
+        private = {"sta_ssid": "home", "sta_ip": "address", "bt_mac": "bluetooth", "mac": "wifi", "sn": "serial"}
+        coord._store.async_load.return_value = {
+            **private, "battery": 63, "play_type": 2, "image": "a", "playlist": "All",
+            "_playlist_index": 0, "_playlist_deadline": 10**50, "_next_pull_wake": 10**50,
+            "_playlist_cache": {"details": {"All": {"list": [{"name": "a", "duration": 10**40}]}}},
+        }
+        with patch.object(module, "async_track_point_in_utc_time") as track:
+            await coord.async_load_cached_data()
+            self.assertEqual(coord.data["battery"], 63)
+            self.assertEqual(coord._playlist_deadline, 0xFFFFFFFF)
+            self.assertEqual(coord.cached_playlist("All")["list"][0]["duration"], 0xFFFFFFFF)
+            self.assertEqual(int(track.call_args.args[-1].timestamp()), 0xFFFFFFFF)
+            coord._store.async_delay_save.assert_called()
+            self.assertFalse(private.keys() & coord.data.keys())
+            coord.data.update(private)
+            self.assertFalse(private.keys() & coord._cache_contents().keys())
+            with patch.object(module, "datetime") as clock:
+                clock.fromtimestamp.side_effect = OverflowError()
+                coord._track_playlist(coord.data)
+                self.assertEqual(coord._playlist_deadline, 0)
