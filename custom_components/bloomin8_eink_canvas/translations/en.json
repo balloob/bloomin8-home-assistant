@@ -255,6 +255,15 @@
         "invalid_frame_data": {
             "message": "The frame rejected the pre-dithered file."
         },
+    "raw_upload_rejected": {
+      "message": "The frame rejected the pre-dithered upload (HTTP {status})."
+    },
+    "raw_upload_timeout": {
+      "message": "The pre-dithered upload timed out. The upload outcome is unknown."
+    },
+    "raw_upload_connection": {
+      "message": "Could not confirm the pre-dithered upload due to a connection error."
+    },
         "invalid_logs": {
             "message": "The frame returned an invalid log list."
         },

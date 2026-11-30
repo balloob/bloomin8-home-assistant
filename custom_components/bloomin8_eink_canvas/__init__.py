@@ -810,6 +810,9 @@ def _register_services(hass: HomeAssistant) -> None:
         except ValueError as err:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="frame_data") from err
 
+        if not raw:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="frame_data")
+
         async def upload(entry: EinkCanvasConfigEntry) -> None:
             if not await entry.runtime_data.api_client.upload_dithered_image_data(raw, call.data["filename"]):
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="invalid_frame_data")

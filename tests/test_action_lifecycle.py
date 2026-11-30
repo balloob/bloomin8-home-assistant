@@ -95,6 +95,27 @@ class ActionTests(IsolatedAsyncioTestCase):
                 await self.invoke("upload_dithered_image_data", filename="a.bin", dithered_image_data=raw)
             self.assertEqual(raised.exception.translation_key, error)
 
+    async def test_raw_upload_empty_data_and_partial_failure(self):
+        second = Mock(entry_id="two", title="Kitchen")
+        second.runtime_data.api_client = AsyncMock()
+        second.runtime_data.coordinator = AsyncMock()
+        self.hass.config_entries.async_loaded_entries.return_value = [self.entry, second]
+        for raw in ("", "   ", "!"):
+            with self.assertRaises(ServiceValidationError) as raised:
+                await self.invoke("upload_dithered_image_data", filename="a.bin", dithered_image_data=raw)
+            self.assertEqual(raised.exception.translation_key, "frame_data")
+        self.runtime.api_client.upload_dithered_image_data.assert_not_awaited()
+        second.runtime_data.api_client.upload_dithered_image_data.assert_not_awaited()
+
+        self.runtime.api_client.upload_dithered_image_data.side_effect = HomeAssistantError("Upload failed")
+        with self.assertRaises(HomeAssistantError) as raised:
+            await self.invoke("upload_dithered_image_data", filename="a.bin", dithered_image_data=self.encoded)
+        self.assertEqual(raised.exception.translation_key, "frame_action")
+        self.assertIn("Living Room: Upload failed", raised.exception.translation_placeholders["detail"])
+        second.runtime_data.api_client.upload_dithered_image_data.assert_awaited_once_with(self.png, "a.bin")
+        second.runtime_data.coordinator.async_request_refresh.assert_awaited_once()
+        self.runtime.coordinator.async_request_refresh.assert_not_awaited()
+
     async def test_batch_reports_partial_success_and_refusal(self):
         self.hass.config_entries.async_loaded_entries.return_value = [self.entry]
         photo = {"filename": "a.jpg", "image_data": self.encoded}

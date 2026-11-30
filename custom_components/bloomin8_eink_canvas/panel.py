@@ -443,7 +443,11 @@ class PanelImageUploadView(HomeAssistantView):
         if framing == "dithered":
             if not is_path_segment(image.filename):
                 raise web.HTTPBadRequest(text="Choose a data file with a valid filename.")
-            if not await runtime.api_client.upload_dithered_image_data(raw, image.filename):
+            try:
+                accepted = await runtime.api_client.upload_dithered_image_data(raw, image.filename)
+            except HomeAssistantError as err:
+                raise web.HTTPBadGateway(text=str(err)) from err
+            if not accepted:
                 raise web.HTTPBadGateway(text="The frame could not accept the pre-dithered data.")
             await runtime.coordinator.async_request_refresh()
             return web.Response(status=204)

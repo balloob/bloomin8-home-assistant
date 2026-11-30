@@ -88,7 +88,7 @@ Playing a photo from Home Assistant Media uploads it and requests display in the
   * `bloomin8_eink_canvas.upload_image_url`: Choose **Upload image** to pick an image from Home Assistant media, upload a file, or enter a web URL. Select a destination gallery and whether to show the image immediately.
   * `bloomin8_eink_canvas.upload_image_data`: Upload base64-encoded image bytes, convert to JPEG, optionally process for screen.
   * `bloomin8_eink_canvas.upload_images_multi`: Upload several photos in one request. Home Assistant caches the gallery entries confirmed by the frame and builds thumbnails from the submitted images.
-  * `bloomin8_eink_canvas.upload_dithered_image_data`: Show raw image data prepared for the frame. [BLOOMIN8 file format reference](https://bloomin8.readme.io/reference/post_image-dataupload).
+  * `bloomin8_eink_canvas.upload_dithered_image_data`: Show raw image data prepared for the frame. Reports wake and upload failures as action errors; HTTP acceptance does not confirm physical refresh. [BLOOMIN8 file format reference](https://bloomin8.readme.io/reference/post_image-dataupload).
   * `bloomin8_eink_canvas.delete_image`: Delete a specific image from a gallery.
 
 All five actions accept Home Assistant targets, including frame entities, devices, and areas. Omitting the target applies the action to every loaded frame. The default gallery is `default`.

@@ -218,21 +218,23 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
     async def test_frame_data_upload_preserves_bytes_and_reports_rejection(self):
         self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work: work())
         self.coordinator.async_request_refresh = AsyncMock()
-        self.api.upload_dithered_image_data.side_effect = [True, False]
+        message = "The frame did not respond before the upload timed out."
+        self.api.upload_dithered_image_data.side_effect = [True, False, HomeAssistantError(message)]
         data = b"\xff\x00\x01"
         view = panel.PanelImageUploadView()
-        for accepted in (True, False):
+        for error in (None, "The frame could not accept the pre-dithered data.", message):
             file = FileField("image", "landscape.bin", BytesIO(data), "application/octet-stream", {})
             request = Mock(app={panel.KEY_HASS: self.hass}, post=AsyncMock(return_value={
                 "framing": "dithered", "image": file,
             }))
-            if accepted:
+            if error is None:
                 response = await unwrap(view.post)(view, request, "one")
                 self.assertEqual(response.status, 204)
             else:
-                with self.assertRaises(panel.web.HTTPBadGateway):
+                with self.assertRaises(panel.web.HTTPBadGateway) as raised:
                     await unwrap(view.post)(view, request, "one")
-        self.assertEqual(self.api.upload_dithered_image_data.await_count, 2)
+                self.assertEqual(raised.exception.text, error)
+        self.assertEqual(self.api.upload_dithered_image_data.await_count, 3)
         self.api.upload_dithered_image_data.assert_awaited_with(data, "landscape.bin")
         self.coordinator.async_request_refresh.assert_awaited_once_with()
         self.library.async_upload_image.assert_not_called()

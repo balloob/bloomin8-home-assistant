@@ -41,7 +41,6 @@ class FrameHttpTests(IsolatedAsyncioTestCase):
             ("POST", "/settings", self.api.update_settings, ({"max_idle": 10},)),
             ("POST", "/show", self.api.show_image, ("/gallerys/Holiday/a.jpg",)),
             ("POST", "/show", self.api.show_playlist, ("All",)),
-            ("POST", "/image/dataUpload", self.api.upload_dithered_image_data, (b"raw", "canvas.bin")),
             ("POST", "/image/delete", self.api.delete_image, ("a.jpg",)),
             ("PUT", "/gallery", self.api.create_gallery, ("Holiday",)),
             ("DELETE", "/gallery", self.api.delete_gallery, ("Holiday",)),
@@ -58,6 +57,50 @@ class FrameHttpTests(IsolatedAsyncioTestCase):
         for _, _, action, args in commands:
             with self.subTest(closed=action.__name__):
                 self.assertFalse(await action(*args))
+
+    async def test_raw_upload(self):
+        self.assertTrue(await self.api.upload_dithered_image_data(b"raw", "canvas.bin"))
+        method, path, query, body = self.requests[-1]
+        self.assertEqual((method, path, query), ("POST", "/image/dataUpload", {"filename": "canvas.bin"}))
+        self.assertIn(b'name="dithered_image"', body)
+        self.assertIn(b'filename="canvas.bin"', body)
+        self.assertIn(b"\r\n\r\nraw\r\n", body)
+
+        self.status = 503
+        with self.assertRaises(HomeAssistantError) as raised:
+            await self.api.upload_dithered_image_data(b"raw", "canvas.bin")
+        self.assertEqual(raised.exception.translation_key, "raw_upload_rejected")
+        self.assertEqual(raised.exception.translation_placeholders, {"status": "503"})
+        self.assertEqual(len(self.requests), 2)
+
+        with patch.object(self.api, "async_ensure_awake", return_value=False):
+            with self.assertRaises(HomeAssistantError) as raised:
+                await self.api.upload_dithered_image_data(b"raw", "canvas.bin")
+        self.assertEqual(raised.exception.translation_key, "asleep")
+        self.assertEqual(len(self.requests), 2)
+
+        with patch.object(self.api, "async_ensure_awake", side_effect=OSError()):
+            with self.assertRaises(HomeAssistantError) as raised:
+                await self.api.upload_dithered_image_data(b"raw", "canvas.bin")
+        self.assertEqual(raised.exception.translation_key, "wake_failed")
+        self.assertEqual(len(self.requests), 2)
+
+        with patch.object(self.session, "post") as post:
+            for error, key in ((TimeoutError(), "raw_upload_timeout"), (OSError(), "raw_upload_connection")):
+                post.reset_mock()
+                post.side_effect = error
+                with self.assertRaises(HomeAssistantError) as raised:
+                    await self.api.upload_dithered_image_data(b"raw", "canvas.bin")
+                self.assertEqual(raised.exception.translation_key, key)
+                post.assert_called_once()
+            post.side_effect = asyncio.CancelledError()
+            with self.assertRaises(asyncio.CancelledError):
+                await self.api.upload_dithered_image_data(b"raw", "canvas.bin")
+
+        await self.session.close()
+        with self.assertRaises(HomeAssistantError) as raised:
+            await self.api.upload_dithered_image_data(b"raw", "canvas.bin")
+        self.assertEqual(raised.exception.translation_key, "raw_upload_connection")
 
     async def test_reads_validate_responses(self):
         cases = [
