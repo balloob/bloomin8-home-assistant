@@ -91,6 +91,7 @@ class Bloomin8LibraryPanel extends LitElement {
     _playlistNameConflict: { state: true },
     _playlistRemoval: { state: true },
     _canAdvance: { state: true },
+    _advancingFrames: { state: true },
     _currentPhoto: { state: true },
     _estimatedPhoto: { state: true },
     _activePlaylist: { state: true },
@@ -104,6 +105,7 @@ class Bloomin8LibraryPanel extends LitElement {
   constructor() {
     super();
     this._frames = [];
+    this._advancingFrames = [];
     this._galleries = [];
     this._libraryImages = [];
     this._playlists = [];
@@ -642,7 +644,9 @@ class Bloomin8LibraryPanel extends LitElement {
       this._playlist = { ...playlist, list: playlist.list.map((item, index) => ({ ...items[index], ...item })) };
       this._closeDraft();
       await this._loadPlaylists();
-      this._notice = "Playlist saved.";
+      this._notice = name === this._activePlaylist
+        ? "Playlist saved. Press Play to restart it with your changes."
+        : "Playlist saved.";
     }, event.submitter);
   }
 
@@ -729,7 +733,7 @@ class Bloomin8LibraryPanel extends LitElement {
   }
 
   async _sendPhoto(event, playlist) {
-    if (this._busy) return;
+    if (this._playbackBusy) return;
     const dialog = event.currentTarget.closest("dialog");
     const { path } = this._previewImage;
     this._sendingPhoto = true;
@@ -810,7 +814,29 @@ class Bloomin8LibraryPanel extends LitElement {
     }
   }
 
+  get _playbackBusy() {
+    return this._busy || this._advancingFrames.includes(this._frameId);
+  }
+
+  async _nextPhoto() {
+    if (this._playbackBusy) return;
+    const id = this._frameId;
+    this._advancingFrames = [...this._advancingFrames, id];
+    this._error = "";
+    this._notice = "";
+    try {
+      await this._update("next");
+      if (id === this._frameId) this._notice = "Advanced to the next image.";
+    } catch (error) {
+      const frame = this._frames.find(frame => frame.id === id);
+      this._error = `Could not advance ${frame?.name ?? "the frame"}. ${error?.message || String(error)}`;
+    } finally {
+      this._advancingFrames = this._advancingFrames.filter(frameId => frameId !== id);
+    }
+  }
+
   _play(button, operation, fields, notice, onSuccess) {
+    if (this._playbackBusy) return;
     return this._run(async () => {
       await this._update(operation, fields);
       this._notice = notice;
@@ -1467,7 +1493,7 @@ class Bloomin8LibraryPanel extends LitElement {
               <div class="actions">
                 ${this._previewPlaylist ? nothing : html`
                   <button type="button" class="button button-primary button-icon" title="Send to canvas" aria-label="Send to canvas"
-                    ?disabled=${this._busy || preview.loading} @click=${this._sendPhoto}>
+                    ?disabled=${this._playbackBusy || preview.loading} @click=${this._sendPhoto}>
                     <span class="play-icon" aria-hidden="true"></span>
                   </button>
                   <button type="button" class="button button-icon" aria-label="Add to playlist" title="Add to playlist"
@@ -1484,7 +1510,7 @@ class Bloomin8LibraryPanel extends LitElement {
                     ${this._previewPlaylist ? html`
                       <button type="button" class="button button-ghost" ?disabled=${this._busy}
                         @click=${this._choosePhotoPlaylist}>Add to playlist</button>
-                      <button type="button" class="button button-ghost" ?disabled=${this._busy || preview.loading}
+                      <button type="button" class="button button-ghost" ?disabled=${this._playbackBusy || preview.loading}
                         @click=${this._sendPhoto}>Send to canvas</button>` : nothing}
                     <button type="button" class="button button-ghost button-destructive" ?disabled=${this._busy}
                       @click=${this._deletePreviewPhoto}>Delete photo…</button>
@@ -1511,7 +1537,7 @@ class Bloomin8LibraryPanel extends LitElement {
           <div class="photo-preview-actions">
             <button type="button" class="button button-destructive remove-from-playlist" ?disabled=${this._busy}
               @click=${this._removePreviewFromPlaylist}>Remove photo from playlist</button>
-            <button type="button" class="button button-primary" ?disabled=${this._busy || preview.loading}
+            <button type="button" class="button button-primary" ?disabled=${this._playbackBusy || preview.loading}
               @click=${(event) => this._sendPhoto(event, this._previewPlaylist)}>Play from this photo</button>
           </div>` : nothing}
         ${this._renderNotice()}
@@ -1735,8 +1761,8 @@ class Bloomin8LibraryPanel extends LitElement {
           <div class="playlist-playback">
             <span class="playlist-active">Active</span>
             ${this._canAdvance ? html`
-              <button type="button" class="button button-icon" title="Next photo" aria-label="Next photo" ?disabled=${this._busy}
-                @click=${(event) => this._play(event.currentTarget, "next", {}, "Advanced to the next image.")}>
+              <button type="button" class="button button-icon" title="Next photo" aria-label="Next photo" ?disabled=${this._playbackBusy}
+                aria-busy=${this._advancingFrames.includes(this._frameId)} @click=${this._nextPhoto}>
                 <span class="next-icon" aria-hidden="true"></span>
               </button>` : nothing}
           </div>` : nothing}
@@ -1750,7 +1776,7 @@ class Bloomin8LibraryPanel extends LitElement {
         <div class="section-header">
           ${this._dialogNavButton()}
           <div class="actions">
-            <button type="button" class="button button-primary button-icon" aria-label="Play playlist" title="Play playlist" ?disabled=${this._busy}
+            <button type="button" class="button button-primary button-icon" aria-label="Play playlist" title="Play playlist" ?disabled=${this._playbackBusy}
               @click=${(event) => this._play(event.currentTarget, "show_playlist", { name }, "Playlist started.")}>
               <span class="play-icon" aria-hidden="true"></span>
             </button>
