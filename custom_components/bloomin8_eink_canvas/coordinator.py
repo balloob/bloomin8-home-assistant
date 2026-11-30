@@ -269,16 +269,54 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
         async with self._playlist_lock:
             return await self._async_write_playlist(playlist)
 
+    async def async_save_playlist(self, playlist: dict[str, Any], *, original_name: str | None) -> bool:
+        name = playlist["name"]
+        async with self._playlist_lock:
+            if original_name == name:
+                if self.cached_playlist(name) is None:
+                    raise HomeAssistantError(translation_domain=DOMAIN, translation_key="load_playlist")
+                return await self._async_write_playlist(playlist)
+            summaries = await self._api.get_playlists()
+            if summaries is None:
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="list_playlists")
+            names = {item["name"] for item in summaries}
+            if original_name is not None and original_name not in names:
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="load_playlist")
+            if any(existing.casefold() == name.casefold() for existing in names if existing != original_name):
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="playlist_name_taken")
+            if original_name is None:
+                return await self._async_write_playlist(playlist)
+
+            # The frame keys playlists by name. Confirm the new entry before deleting the source.
+            if not await self._api.put_playlist(playlist):
+                return False
+            summaries = await self._api.get_playlists(wake=False)
+            if summaries is None or not any(item["name"] == name for item in summaries):
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="verify_playlist_rename")
+            self._cache_written_playlist(playlist)
+            if any(item["name"] == original_name for item in summaries) and not await self._api.delete_playlist(original_name):
+                # The DELETE response can be lost after the frame applies it.
+                summaries = await self._api.get_playlists(wake=False)
+                if summaries is None or any(item["name"] == original_name for item in summaries):
+                    raise HomeAssistantError(translation_domain=DOMAIN, translation_key="finish_playlist_rename")
+            self._forget_playlist(original_name)
+            if (self.data or {}).get("playlist") == original_name:
+                await self._publish_playback(None, None)
+            return True
+
     async def _async_write_playlist(self, playlist: dict[str, Any]) -> bool:
         if not await self._api.put_playlist(playlist):
             return False
+        self._cache_written_playlist(playlist)
+        return True
+
+    def _cache_written_playlist(self, playlist: dict[str, Any]) -> None:
         name = playlist["name"]
         if self._playlists is not None:
             self._playlists[name] = {"name": name}
         self._playlist_details[name] = playlist
         self._restart_playlist_clock(name)
         self._store.async_delay_save(self._cache_contents, 1)
-        return True
 
     async def async_add_photo_to_playlist(self, name: str, path: str, at: str | None) -> bool:
         async with self._playlist_lock:
@@ -302,6 +340,17 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
             if not await self._async_write_playlist({**playlist, "name": name, "list": [*items, item]}):
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="save_playlist")
             return True
+
+    async def async_remove_photo_from_playlist(self, name: str, index: int, path: str) -> None:
+        async with self._playlist_lock:
+            playlist = self.cached_playlist(name)
+            if playlist is None:
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="load_playlist")
+            items = playlist["list"]
+            if not (0 <= index < len(items) and isinstance(items[index], dict) and items[index].get("name") == path):
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="playlist_changed")
+            if not await self._async_write_playlist({**playlist, "name": name, "list": items[:index] + items[index + 1:]}):
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="save_playlist")
 
     def _restart_playlist_clock(self, name: str | None) -> None:
         if self.data and self.data.get("playlist") == name:
@@ -486,12 +535,15 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
         async with self._playlist_lock:
             if not await self._api.delete_playlist(name):
                 return False
-            if self._playlists is not None:
-                self._playlists.pop(name, None)
-            self._playlist_details.pop(name, None)
-            self._restart_playlist_clock(name)
-            self._store.async_delay_save(self._cache_contents, 1)
+            self._forget_playlist(name)
             return True
+
+    def _forget_playlist(self, name: str) -> None:
+        if self._playlists is not None:
+            self._playlists.pop(name, None)
+        self._playlist_details.pop(name, None)
+        self._restart_playlist_clock(name)
+        self._store.async_delay_save(self._cache_contents, 1)
 
     def async_set_updated_data(self, data: dict[str, Any] | None) -> None:
         self.last_contact_success = data is not None

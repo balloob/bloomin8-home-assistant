@@ -1,4 +1,5 @@
 import { LitElement, html, nothing } from "https://cdn.jsdelivr.net/npm/lit@3.3.1/+esm";
+import { repeat } from "https://cdn.jsdelivr.net/npm/lit@3.3.1/directives/repeat.js/+esm";
 import Sortable from "https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/modular/sortable.esm.js";
 
 const DOMAIN = "bloomin8_eink_canvas";
@@ -15,6 +16,14 @@ document.fonts.add(new FontFace(
   'url("https://cdn.jsdelivr.net/npm/geist@1.9.2/dist/fonts/geist-sans/Geist-Variable.woff2")',
   { weight: "100 900", display: "swap" },
 ));
+
+function scheduleOrder(items) {
+  const slot = (item) => {
+    const [hour, minute, second = "0"] = (item.time || "00:00:00").split(":");
+    return Number(hour) * 3600 + Number(minute) * 60 + Number(second);
+  };
+  return [...items].sort((a, b) => slot(a) - slot(b));
+}
 
 function heicStill(bytes) {
   const view = new DataView(bytes);
@@ -78,6 +87,8 @@ class Bloomin8LibraryPanel extends LitElement {
     _adding: { state: true },
     _pickerFilter: { state: true },
     _pickerChanges: { state: true },
+    _playlistSettings: { state: true },
+    _playlistNameConflict: { state: true },
     _playlistRemoval: { state: true },
     _canAdvance: { state: true },
     _currentPhoto: { state: true },
@@ -170,6 +181,12 @@ class Bloomin8LibraryPanel extends LitElement {
     this._error = "";
     this._notice = "";
     this._busy = true;
+    const menu = button?.closest(".photo-menu");
+    if (menu) {
+      button = menu.querySelector("summary");
+      menu.open = false;
+      button.focus();
+    }
     this._busyButton = button;
     button?.setAttribute("aria-busy", "true");
     try {
@@ -469,7 +486,9 @@ class Bloomin8LibraryPanel extends LitElement {
   }
 
   _editPlaylist(playlist = {}, originalName = "") {
-    const items = playlist.list ?? [];
+    this._playlistSettings = !originalName;
+    this._playlistNameConflict = false;
+    const items = (playlist.list ?? []).map(item => ({ ...item }));
     const duration = items[0]?.duration ?? DEFAULT_DURATION;
     this._draft = {
       originalName,
@@ -478,7 +497,7 @@ class Bloomin8LibraryPanel extends LitElement {
       time_offset: playlist.time_offset ?? "",
       hours: items.every(item => (item.duration ?? DEFAULT_DURATION) === duration)
         ? String(duration / SECONDS_PER_HOUR) : "",
-      items,
+      items: playlist.type === "time" ? scheduleOrder(items) : items,
     };
     this._dirty = false;
     this._closePicker();
@@ -492,14 +511,10 @@ class Bloomin8LibraryPanel extends LitElement {
   }
 
   _changeDraft(changes) {
-    this._draft = { ...this._draft, ...changes };
+    const draft = { ...this._draft, ...changes };
+    if (draft.type === "time" && (changes.items || changes.type)) draft.items = scheduleOrder(draft.items);
+    this._draft = draft;
     this._dirty = true;
-  }
-
-  _updateItem(index, changes) {
-    this._changeDraft({
-      items: this._draft.items.map((item, position) => position === index ? { ...item, ...changes } : item),
-    });
   }
 
   _addImages(event) {
@@ -555,6 +570,7 @@ class Bloomin8LibraryPanel extends LitElement {
     if (!grid) return;
     let anchor;
     this._sortable = Sortable.create(grid, {
+      handle: ".playlist-tile",
       animation: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 140,
       delay: 220,
       delayOnTouchOnly: true,
@@ -603,14 +619,18 @@ class Bloomin8LibraryPanel extends LitElement {
     const draft = this._draft;
     const name = draft.name.trim();
     if (!name || this._playlistRemoval) return;
-    if (name !== draft.originalName && this._playlists.some((playlist) => playlist.name === name)
-        && !window.confirm(`Replace the saved playlist “${name}”?`)) return;
-
+    if (name !== draft.originalName && this._playlists.some(playlist =>
+      playlist.name !== draft.originalName && playlist.name.toLowerCase() === name.toLowerCase())) {
+      this._playlistNameConflict = true;
+      this.renderRoot.querySelector(".playlist-name").focus();
+      return;
+    }
     const duration = draft.hours === "" ? undefined : Math.round(Number(draft.hours) * SECONDS_PER_HOUR);
+    const items = draft.type === "time" ? scheduleOrder(draft.items) : draft.items;
     const playlist = {
       name,
       type: draft.type,
-      list: draft.items.map((item) => draft.type === "time"
+      list: items.map((item) => draft.type === "time"
         ? { name: item.name, time: item.time || "00:00:00" }
         : { name: item.name, duration: duration ?? item.duration ?? DEFAULT_DURATION }),
     };
@@ -618,12 +638,22 @@ class Bloomin8LibraryPanel extends LitElement {
       playlist.time_offset = Number(draft.time_offset);
     }
     this._run(async () => {
-      await this._update("save_playlist", { playlist });
-      this._playlist = { ...playlist, list: playlist.list.map((item, index) => ({ ...draft.items[index], ...item })) };
+      await this._update("save_playlist", { playlist, original_name: draft.originalName || null });
+      this._playlist = { ...playlist, list: playlist.list.map((item, index) => ({ ...items[index], ...item })) };
       this._closeDraft();
       await this._loadPlaylists();
       this._notice = "Playlist saved.";
     }, event.submitter);
+  }
+
+  _duplicatePlaylist() {
+    const base = `${this._playlist.name} (copy)`;
+    const names = new Set(this._playlists.map(({ name }) => name.toLowerCase()));
+    let name = base;
+    for (let i = 2; names.has(name.toLowerCase()); i++) name = `${this._playlist.name} (copy ${i})`;
+    this._editPlaylist({ ...this._playlist, name });
+    this._playlistSettings = false;
+    this._dirty = true;
   }
 
   _deletePlaylist(event) {
@@ -716,8 +746,22 @@ class Bloomin8LibraryPanel extends LitElement {
     }
   }
 
+  _removePreviewFromPlaylist(event) {
+    const { name, list } = this._previewPlaylist;
+    if (!window.confirm(`Remove this photo from “${name}”? It will stay in your library.`)) return;
+    const dialog = event.currentTarget.closest("dialog");
+    const index = list.indexOf(this._previewPhotos[this._previewIndex]);
+    this._run(async () => {
+      await this._update("remove_photo_from_playlist", { name, index, path: this._previewImage.path });
+      this._playlist = await this._call("playlists", { name });
+      dialog.close();
+      this._notice = "Photo removed from playlist.";
+      await this._loadPlaylists();
+    }, event.currentTarget);
+  }
+
   _deletePreviewPhoto(event) {
-    if (this._busy || !window.confirm("Are you sure you want to delete this photo from the canvas?")) return;
+    if (this._busy || !window.confirm("Delete this photo file from the canvas? This affects every playlist that uses it.")) return;
     const dialog = event.currentTarget.closest("dialog");
     const { path } = this._previewImage;
     this._run(async () => {
@@ -833,8 +877,10 @@ class Bloomin8LibraryPanel extends LitElement {
   }
 
   _closeMenuOnEscape(event) {
-    if (event.key !== "Escape") return;
     const menu = event.currentTarget;
+    if (event.key !== "Escape" || !menu.open) return;
+    event.preventDefault();
+    event.stopPropagation();
     menu.querySelector("summary").focus();
     menu.open = false;
   }
@@ -861,7 +907,8 @@ class Bloomin8LibraryPanel extends LitElement {
       if (!dialog.open) {
         dialog.showModal();
       } else if (this._dialogView !== dialog.dataset.view) {
-        dialog.scrollTop = 0;
+        if (!(this._dialogView === "playlist" && dialog.dataset.view === "editor")
+            && !(this._dialogView === "editor" && dialog.dataset.view === "playlist")) dialog.scrollTop = 0;
         dialog.querySelector("#library-dialog-title").focus({ preventScroll: true });
       }
       this._dialogView = dialog.dataset.view;
@@ -909,13 +956,18 @@ class Bloomin8LibraryPanel extends LitElement {
     this._syncDialogHistory();
   };
 
-  _dialogHeading(title) {
+  _dialogNavButton() {
     const back = this._draft || (this._playlist && this._section === "playlists");
     const label = back ? "Back" : "Close";
     return html`
+      <button class="button button-icon" type="button" aria-label=${label} title=${label}
+        ?disabled=${this._busy} @click=${this._backFromSection}>${back ? "←" : "×"}</button>`;
+  }
+
+  _dialogHeading(title) {
+    return html`
       <div class="dialog-heading">
-        <button class="button button-icon" type="button" aria-label=${label} title=${label}
-          ?disabled=${this._busy} @click=${this._backFromSection}>${back ? "←" : "×"}</button>
+        ${this._dialogNavButton()}
         <h2 id="library-dialog-title" tabindex="-1">${title}</h2>
       </div>`;
   }
@@ -935,7 +987,7 @@ class Bloomin8LibraryPanel extends LitElement {
   _renderSectionDialog() {
     const view = this._adding ? "picker" : this._draft ? "editor" : this._playlist ? "playlist" : this._section;
     return html`
-      <dialog class="library-dialog" data-view=${view} ?data-short-playlist=${view === "playlist" && this._playlist?.list.length < 6}
+      <dialog class="library-dialog" data-view=${view}
         aria-labelledby="library-dialog-title"
         aria-busy=${Boolean(this._busy)} @cancel=${(event) => {
           event.preventDefault();
@@ -1407,12 +1459,39 @@ class Bloomin8LibraryPanel extends LitElement {
         }}
         @pointercancel=${() => { this._photoBackdropStart = false; }}
         @click=${this._closePhotoFromBackdrop}>
-        <div class="section-header">
-          <h2>Photo preview</h2>
-          ${this._deletingPreview ? nothing : html`
+        ${this._deletingPreview ? nothing : html`
+          <div class="section-header">
             <button type="button" class="button button-icon" aria-label="Close preview" ?disabled=${this._photoBusy}
-              @click=${(event) => event.currentTarget.closest("dialog").close()}>×</button>`}
-        </div>
+              @click=${(event) => event.currentTarget.closest("dialog").close()}>×</button>
+            ${this._playlistChoices ? nothing : html`
+              <div class="actions">
+                ${this._previewPlaylist ? nothing : html`
+                  <button type="button" class="button button-primary button-icon" title="Send to canvas" aria-label="Send to canvas"
+                    ?disabled=${this._busy || preview.loading} @click=${this._sendPhoto}>
+                    <span class="play-icon" aria-hidden="true"></span>
+                  </button>
+                  <button type="button" class="button button-icon" aria-label="Add to playlist" title="Add to playlist"
+                    ?disabled=${this._busy} @click=${this._choosePhotoPlaylist}>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                      stroke-linecap="round" aria-hidden="true"><path d="M3 6h15M3 12h9M3 18h7M18 13v8m-4-4h8"></path></svg>
+                  </button>`}
+                <details class="overflow photo-menu" @focusout=${this._closeMenuOnBlur} @keydown=${this._closeMenuOnEscape}>
+                  <summary class="button button-icon" aria-label="Photo actions" title="Photo actions"
+                    aria-disabled=${Boolean(this._photoBusy)} @click=${(e) => { if (this._photoBusy) e.preventDefault(); }}>
+                    <span class="more-icon" aria-hidden="true"></span>
+                  </summary>
+                  <div class="overflow-items">
+                    ${this._previewPlaylist ? html`
+                      <button type="button" class="button button-ghost" ?disabled=${this._busy}
+                        @click=${this._choosePhotoPlaylist}>Add to playlist</button>
+                      <button type="button" class="button button-ghost" ?disabled=${this._busy || preview.loading}
+                        @click=${this._sendPhoto}>Send to canvas</button>` : nothing}
+                    <button type="button" class="button button-ghost button-destructive" ?disabled=${this._busy}
+                      @click=${this._deletePreviewPhoto}>Delete photo…</button>
+                  </div>
+                </details>
+              </div>`}
+          </div>`}
         ${preview.thumbnail ? html`
           <img src=${preview.thumbnail} alt="Selected photo" @error=${() => {
             if (this._previewImage !== preview) return;
@@ -1428,19 +1507,13 @@ class Bloomin8LibraryPanel extends LitElement {
         ${this._deletingPreview ? html`
           <div class="photo-delete-progress" role="status">
             <span class="spinner button-spinner" aria-hidden="true"></span>Deleting…
-          </div>` : this._playlistChoices ? this._renderPhotoPlaylistPicker() : html`<div class="photo-preview-actions">
-          <button type="button" class="button button-destructive" ?disabled=${this._busy}
-            @click=${this._deletePreviewPhoto}>Delete photo</button>
-          <div class="photo-playback-actions">
-            ${this._previewPlaylist ? html`
-              <button type="button" class="button button-primary" ?disabled=${this._busy || preview.loading}
-                @click=${(event) => this._sendPhoto(event, this._previewPlaylist)}>Play from this photo</button>` : nothing}
-            <button type="button" class=${this._previewPlaylist ? "button" : "button button-primary"}
-              ?disabled=${this._busy || preview.loading} @click=${this._sendPhoto}>Send to canvas</button>
-            <button type="button" class="button" ?disabled=${this._busy}
-              @click=${this._choosePhotoPlaylist}>Add to playlist</button>
-          </div>
-        </div>`}
+          </div>` : this._playlistChoices ? this._renderPhotoPlaylistPicker() : this._previewPlaylist ? html`
+          <div class="photo-preview-actions">
+            <button type="button" class="button button-destructive remove-from-playlist" ?disabled=${this._busy}
+              @click=${this._removePreviewFromPlaylist}>Remove photo from playlist</button>
+            <button type="button" class="button button-primary" ?disabled=${this._busy || preview.loading}
+              @click=${(event) => this._sendPhoto(event, this._previewPlaylist)}>Play from this photo</button>
+          </div>` : nothing}
         ${this._renderNotice()}
       </dialog>`;
   }
@@ -1551,16 +1624,27 @@ class Bloomin8LibraryPanel extends LitElement {
       : nothing;
   }
 
+  _photoStatus(status) {
+    return html`
+      <span class="playback-badge photo-status" role="img" aria-label=${status}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+      </span>`;
+  }
+
   _renderImages(images, mode) {
     if (!images.length) return html`<p class="empty">No photos.</p>`;
+    const scheduled = mode === "playlist" && this._playlist.type === "time";
     const picked = mode === "picker" ? new Set(this._draft.items.map(({ name }) => name)) : undefined;
     return html`
-      <div class="image-grid">
+      <div class="image-grid ${mode === "playlist" ? "playlist-grid" : ""} ${scheduled ? "schedule-list" : ""}">
         ${images.map((image, index) => {
           const selected = mode === "delete" && this._selectedImages.has(image.path);
+          const current = image.path && image.path === this._currentPhoto;
+          const status = this._estimatedPhoto ? "Active photo" : "Now showing";
           return html`
             <article class=${selected ? "image selected" : "image"}>
-              ${image.path && image.path === this._currentPhoto ? html`<span class="playback-badge" title="Current playlist photo">${this._estimatedPhoto ? "Active" : "Now showing"}</span>` : nothing}
+              ${current ? this._photoStatus(status) : nothing}
               ${mode === "delete" || picked ? html`
                 <label class="thumbnail selectable ${picked ? "photo-choice" : ""}">
                   ${this._thumbnail(image)}
@@ -1572,8 +1656,10 @@ class Bloomin8LibraryPanel extends LitElement {
                       : this._selectImage(image.path, e.target.checked)}>
                 </label>` : image.path ? html`
                 <button type="button" class="button button-media thumbnail photo-preview-trigger" aria-label=${`Preview photo ${index + 1}`}
+                  title=${current ? status : nothing} aria-description=${current ? status : nothing}
                   ?disabled=${this._busy} @click=${() => this._previewPhoto(image, images, mode === "playlist" ? this._playlist : undefined)}>${this._thumbnail(image)}</button>
               ` : html`<div class="thumbnail">${this._thumbnail(image)}</div>`}
+              ${scheduled ? html`<time>${image.time}</time>` : nothing}
             </article>`;
         })}
       </div>`;
@@ -1608,87 +1694,132 @@ class Bloomin8LibraryPanel extends LitElement {
       </section>`;
   }
 
+  _editTiming() {
+    const { type, hours, items } = this._draft;
+    let summary = "Time of day";
+    if (type === "duration") {
+      const seconds = items[0]?.duration ?? DEFAULT_DURATION;
+      const uniform = hours !== "" || items.every(item => (item.duration ?? DEFAULT_DURATION) === seconds);
+      const value = hours === "" ? seconds / SECONDS_PER_HOUR : Number(hours);
+      const interval = uniform
+        ? `${value.toLocaleString(undefined, { maximumSignificantDigits: 4 })} ${value === 1 ? "hour" : "hours"} per photo`
+        : "Varies by photo";
+      summary = `Fixed duration · ${interval}`;
+    }
+    return html`
+      <button type="button" class="button button-ghost playlist-timing" title="Playlist settings"
+        ?disabled=${this._busy || Boolean(this._playlistRemoval)} aria-expanded=${this._playlistSettings && !this._playlistRemoval ? "true" : "false"}
+        aria-controls="playlist-settings" @click=${() => {
+          if (this._playlistSettings && !this.renderRoot.querySelector("#playlist-editor").reportValidity()) return;
+          this._playlistSettings = !this._playlistSettings;
+        }}>
+        ${summary}<span class="frame-chevron" aria-hidden="true"></span>
+      </button>`;
+  }
+
+  _playlistHeading(title) {
+    return html`
+      <header class="playlist-heading">
+        <h2 id="library-dialog-title" tabindex="-1" aria-label=${this._draft ? title : nothing}>
+          ${this._draft ? html`<input class="playlist-name" aria-label="Playlist name" form="playlist-editor"
+            required placeholder="New playlist" .value=${this._draft.name} ?disabled=${this._busy || Boolean(this._playlistRemoval)}
+            aria-invalid=${Boolean(this._playlistNameConflict)} aria-describedby=${this._playlistNameConflict ? "name-conflict" : nothing}
+            @input=${(e) => {
+              this._playlistNameConflict = false;
+              this._changeDraft({ name: e.target.value });
+            }}>` : title}
+        </h2>
+        ${this._draft && this._playlistNameConflict ? html`
+          <p class="error" id="name-conflict" role="alert">A playlist already uses that name. Choose another name.</p>` : nothing}
+        ${this._draft ? this._editTiming() : title === this._activePlaylist ? html`
+          <div class="playlist-playback">
+            <span class="playlist-active">Active</span>
+            ${this._canAdvance ? html`
+              <button type="button" class="button button-icon" title="Next photo" aria-label="Next photo" ?disabled=${this._busy}
+                @click=${(event) => this._play(event.currentTarget, "next", {}, "Advanced to the next image.")}>
+                <span class="next-icon" aria-hidden="true"></span>
+              </button>` : nothing}
+          </div>` : nothing}
+      </header>`;
+  }
+
   _renderPlaylist() {
     const { name, list } = this._playlist;
     return html`
       <section>
         <div class="section-header">
-          <div class="actions">${this._dialogHeading(name)} ${this._playlistBadge(name)}</div>
+          ${this._dialogNavButton()}
           <div class="actions">
-            <button type="button" class="button button-primary" ?disabled=${this._busy}
-              @click=${(event) => this._play(event.currentTarget, "show_playlist", { name }, "Playlist started.")}>Play</button>
-            ${this._canAdvance ? html`
-              <button type="button" class="button" ?disabled=${this._busy}
-                @click=${(event) => this._play(event.currentTarget, "next", {}, "Advanced to the next image.")}>Next</button>` : nothing}
-            <button type="button" class="button" ?disabled=${this._busy}
-              @click=${() => this._editPlaylist(this._playlist, name)}>Edit</button>
-            <button type="button" class="button button-destructive" ?disabled=${this._busy}
-              @click=${this._deletePlaylist}>Delete playlist</button>
+            <button type="button" class="button button-primary button-icon" aria-label="Play playlist" title="Play playlist" ?disabled=${this._busy}
+              @click=${(event) => this._play(event.currentTarget, "show_playlist", { name }, "Playlist started.")}>
+              <span class="play-icon" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="button button-icon" aria-label="Edit playlist" title="Edit playlist" ?disabled=${this._busy}
+              @click=${() => this._editPlaylist(this._playlist, name)}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m15 5 4 4M3 21l5-1L21 7a2.8 2.8 0 0 0-4-4L4 16z"></path>
+              </svg>
+            </button>
+            <details class="overflow" @focusout=${this._closeMenuOnBlur} @keydown=${this._closeMenuOnEscape}>
+              <summary class="button button-icon" aria-label="Playlist actions" title="Playlist actions">
+                <span class="more-icon" aria-hidden="true"></span>
+              </summary>
+              <div class="overflow-items">
+                <button type="button" class="button button-ghost" ?disabled=${this._busy}
+                  @click=${this._duplicatePlaylist}>Duplicate playlist</button>
+                <button type="button" class="button button-ghost button-destructive" ?disabled=${this._busy}
+                  @click=${this._deletePlaylist}>Delete playlist…</button>
+              </div>
+            </details>
           </div>
         </div>
-        ${this._renderImages(list, "playlist")}
+        ${this._playlistHeading(name)}
+        ${this._renderImages(this._playlist.type === "time" ? scheduleOrder(list) : list, "playlist")}
       </section>`;
   }
 
   _renderEditor() {
     const draft = this._draft;
     const removal = this._playlistRemoval;
-    const savingCopy = draft.originalName && draft.name.trim() !== draft.originalName;
     return html`
       <section>
         <div class="section-header">
-          ${this._dialogHeading(draft.originalName ? "Edit playlist" : "New playlist")}
+          ${this._dialogNavButton()}
           <div class="actions">
             ${removal ? html`
               <button type="button" class="button" @click=${() => { this._playlistRemoval = undefined; }}>Cancel</button>
               <button type="button" class="button button-destructive" ?disabled=${!removal.size}
                 @click=${this._removePlaylistPhotos}>Remove selected</button>
             ` : html`
-              <button type="button" class="button" ?disabled=${this._busy} @click=${this._addImages}>Add photos</button>
-              <button type="button" class="button" ?disabled=${this._busy || !draft.items.length}
-                @click=${() => { this._playlistRemoval = new Set(); }}>Remove photos</button>
-              <button type="submit" class="button button-primary" form="playlist-editor" ?disabled=${this._busy || !draft.name.trim()}>
-                ${savingCopy ? "Save as new playlist" : "Save playlist"}
+              <button type="submit" class="button button-primary" form="playlist-editor" ?disabled=${this._busy || !draft.name.trim()}>Save</button>
+              <button type="button" class="button button-icon" title="Add photos" aria-label="Add photos"
+                ?disabled=${this._busy} @click=${this._addImages}><span class="plus" aria-hidden="true"></span></button>
+              <button type="button" class="button button-icon" title="Remove photos" aria-label="Remove photos"
+                ?disabled=${this._busy || !draft.items.length} @click=${() => { this._playlistRemoval = new Set(); }}>
+                <span aria-hidden="true">−</span>
               </button>`}
           </div>
         </div>
-        <form id="playlist-editor" class="editor" @submit=${this._savePlaylist}>
+        ${this._playlistHeading(draft.name.trim() || "New playlist")}
+        <form id="playlist-editor" @submit=${this._savePlaylist}>
           <fieldset ?disabled=${this._busy}>
-            ${removal ? nothing : html`<div class="settings">
-              <label>Playlist name
-                <input required .value=${draft.name} @input=${(e) => this._changeDraft({ name: e.target.value })}>
-              </label>
+            ${removal || !this._playlistSettings ? nothing : html`<div class="settings" id="playlist-settings">
               <label>Playback mode
                 <select .value=${draft.type} @change=${(e) => this._changeDraft({ type: e.target.value })}>
                   <option value="duration">Fixed duration</option>
-                  <option value="time">Time of day</option>
+                  <option value="time" .selected=${draft.type === "time"}>Time of day</option>
                 </select>
               </label>
-              ${draft.type === "time" ? html`
-                <label>Time offset (seconds)
-                  <input type="number" step="1" .value=${String(draft.time_offset)}
-                    @input=${(e) => this._changeDraft({ time_offset: e.target.value })}>
-                </label>` : html`
+              ${draft.type === "time" ? nothing : html`
                 <label>Hours per photo
                   <input type="number" min="0" step="any" placeholder="Keep current"
                     .value=${draft.hours} @input=${(e) => this._changeDraft({ hours: e.target.value })}>
                 </label>`}
-            </div>
-            ${draft.type === "time" && draft.items.length ? html`
-              <details class="photo-schedule">
-                <summary class="button button-ghost">
-                  Photo schedule <span class="frame-chevron" aria-hidden="true"></span>
-                </summary>
-                <div class="settings">${draft.items.map((item, i) => html`
-                  <label>Photo ${i + 1}
-                    <input required .value=${item.time || "00:00:00"}
-                      @input=${(e) => this._updateItem(i, { time: e.target.value })}>
-                  </label>`)}
-                </div>
-              </details>` : nothing}`}
+            </div>`}
             ${draft.items.length ? html`
-              <ol class="image-grid playlist-grid ${removal ? "" : "playlist-sortable"}" aria-label="Playlist photos">
-                ${draft.items.map((item, index) => this._renderPlaylistTile(item, index))}
+              <ol class="image-grid playlist-grid ${draft.type === "time" ? "schedule-list" : ""} ${removal || draft.type === "time" ? "" : "playlist-sortable"}" aria-label="Playlist photos">
+                ${repeat(draft.items, item => item, (item, index) => this._renderPlaylistTile(item, index))}
               </ol>` : html`<p class="empty">Choose photos to build this playlist.</p>`}
           </fieldset>
         </form>
@@ -1699,6 +1830,7 @@ class Bloomin8LibraryPanel extends LitElement {
     const removal = this._playlistRemoval;
     return html`
       <li class=${removal?.has(index) ? "image selected" : "image"}>
+        ${item.name && item.name === this._currentPhoto ? this._photoStatus(this._estimatedPhoto ? "Active photo" : "Now showing") : nothing}
         ${removal ? html`
           <label class="thumbnail selectable photo-choice">
             ${this._thumbnail(item)}
@@ -1709,11 +1841,31 @@ class Bloomin8LibraryPanel extends LitElement {
                 else selected.delete(index);
                 this._playlistRemoval = selected;
               }}>
-          </label>` : html`
+          </label>` : this._draft.type === "time" ? html`
+          <div class="thumbnail">${this._thumbnail(item)}</div>` : html`
           <button type="button" class="button button-media thumbnail playlist-tile" aria-label=${`Photo ${index + 1}`}
             title="Drag to reorder or use Alt and the arrow keys"
             aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown"
             @keydown=${(event) => this._reorderFromKeyboard(event, index)}>${this._thumbnail(item)}</button>`}
+        ${this._draft.type === "time" ? removal ? html`<time>${item.time || "00:00:00"}</time>` : html`
+          <input type="time" step="1" required aria-label=${`Show photo ${index + 1} at`}
+            .value=${item.time ?? "00:00:00"}
+            @input=${(e) => {
+              const time = e.target.value;
+              item.time = time.length === 5 ? time + ":00" : time;
+              this._dirty = true;
+            }}
+            @keydown=${(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                e.currentTarget.blur();
+              }
+            }}
+            @blur=${(e) => {
+              if (e.currentTarget.validity.valid && this._draft?.type === "time") {
+                this._draft = { ...this._draft, items: scheduleOrder(this._draft.items) };
+              }
+            }}>` : nothing}
       </li>`;
   }
 }

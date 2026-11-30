@@ -328,6 +328,15 @@
         "play_position": {
             "message": "The frame could not play photo {position}."
         },
+        "finish_playlist_rename": {
+            "message": "The new playlist was saved, but removal of the old name could not be confirmed. Refresh the library to check both names."
+        },
+        "playlist_name_taken": {
+            "message": "A playlist already uses that name. Choose another name."
+        },
+        "verify_playlist_rename": {
+            "message": "Could not confirm the new playlist on the frame. Refresh the library and check its name before retrying."
+        },
         "playlist_changed": {
             "message": "The playlist changed. Refresh the library and select the photo again."
         },

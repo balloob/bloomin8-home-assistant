@@ -9,6 +9,12 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 
 - Upload and delete actions require an administrator and a frame target. Image files and URLs use Home Assistant’s allowlists, including sources resolved by the media picker. Wi-Fi setup identifies the Bluetooth recipient, and the integration verifies the frame before accepting a changed IP address.
 
+### Playlist editor
+- Save updates the playlist when you change its name. Use **Duplicate playlist** in the view menu to create a separate copy.
+- Editing keeps the playlist title, active photo, and grid in place. Edit the underlined title to name the playlist. Tap the timing below it to edit playback settings. Use **+** to add photos and **−** to select photos to remove.
+- The Library photo preview toolbar has a play button to send the photo to the canvas and a list-plus button to add it to a playlist. Open the photo menu to delete the file. The active playlist shows a Next photo control beside its status.
+- View and edit photos in a square grid. Time-of-day playlists show photos in chronological order. A photo moves to its new time when you finish editing the field. Remove a photo from its playlist in the preview, or delete the playlist from its menu.
+
 ### Ripple effects
 - Preview individual community effects on the full-screen ripple page. Both supported screen sizes share the locally stored animations.
 - Install community presets by Kyle Eckrich on the 28.5-inch and 10-inch frames. The Library marks the 10-inch set as untested and links to the feedback issue.

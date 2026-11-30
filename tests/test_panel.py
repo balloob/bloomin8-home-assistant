@@ -279,6 +279,11 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
         with self.assertRaises(HomeAssistantError) as raised:
             await handler(self.hass, self.connection, message)
         self.assertEqual(raised.exception.translation_key, "frame_operation")
+        self.coordinator.async_save_playlist = AsyncMock(return_value=True)
+        for source in ("Old name", None):
+            message["update"]["original_name"] = source
+            await handler(self.hass, self.connection, panel._ws_update._ws_schema(message))
+            self.coordinator.async_save_playlist.assert_awaited_with(playlist, original_name=source)
         other_api.put_playlist.assert_not_called()
 
     async def test_upload_uses_existing_frame_image_processing(self):
@@ -374,7 +379,7 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
     async def test_commands_apply_to_selected_frame(self):
         for method in ("async_create_gallery", "async_delete_gallery", "async_rename_gallery", "async_delete_images"):
             setattr(self.library, method, AsyncMock(return_value=True))
-        for method in ("async_add_photo_to_playlist", "async_delete_playlist", "async_start_playlist",
+        for method in ("async_add_photo_to_playlist", "async_remove_photo_from_playlist", "async_delete_playlist", "async_start_playlist",
                        "async_play_from_photo", "async_next_photo", "async_request_refresh"):
             setattr(self.coordinator, method, AsyncMock(return_value=True))
         path = "/gallerys/default/a.jpg"
@@ -389,6 +394,7 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
             ("add_photo_to_playlist", {"name": "A", "path": path}, self.coordinator.async_add_photo_to_playlist, ("A", path, None)),
             ("delete_playlist", {"name": "A"}, self.coordinator.async_delete_playlist, ("A",)),
             ("show_playlist", {"name": "A"}, self.coordinator.async_start_playlist, ("A",)),
+            ("remove_photo_from_playlist", {"name": "A", "index": 1, "path": path}, self.coordinator.async_remove_photo_from_playlist, ("A", 1, path)),
             ("play_from_photo", {"name": "A", "index": 1, "path": path}, self.coordinator.async_play_from_photo, ("A", 1, path)),
             ("next", {}, self.coordinator.async_next_photo, ()),
         ]:

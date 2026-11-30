@@ -369,9 +369,13 @@ async def _ws_preview(
                 vol.Required("path"): _IMAGE_PATH,
                 vol.Optional("time"): vol.All(str, vol.Match(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$")),
             },
-            {vol.Required("operation"): "save_playlist", vol.Required("playlist"): _PLAYLIST},
             {
-                vol.Required("operation"): "play_from_photo",
+                vol.Required("operation"): "save_playlist",
+                vol.Required("playlist"): _PLAYLIST,
+                vol.Optional("original_name"): vol.Any(None, _NAME),
+            },
+            {
+                vol.Required("operation"): vol.In(("play_from_photo", "remove_photo_from_playlist")),
                 vol.Required("name"): _NAME,
                 vol.Required("index"): vol.All(int, vol.Range(min=0)),
                 vol.Required("path"): _IMAGE_PATH,
@@ -406,8 +410,15 @@ async def _ws_update(hass: HomeAssistant, connection: websocket_api.ActiveConnec
             added = await runtime.coordinator.async_add_photo_to_playlist(update["name"], update["path"], update.get("time"))
             connection.send_result(msg["id"], {"added": added})
             return
+        case "remove_photo_from_playlist":
+            await runtime.coordinator.async_remove_photo_from_playlist(update["name"], update["index"], update["path"])
+            connection.send_result(msg["id"])
+            return
         case "save_playlist":
-            success = await runtime.coordinator.async_put_playlist(update["playlist"])
+            if "original_name" in update:
+                success = await runtime.coordinator.async_save_playlist(update["playlist"], original_name=update["original_name"])
+            else:
+                success = await runtime.coordinator.async_put_playlist(update["playlist"])
         case "delete_playlist":
             success = await runtime.coordinator.async_delete_playlist(update["name"])
         case "show_playlist":

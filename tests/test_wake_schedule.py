@@ -246,6 +246,74 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
         api.get_playlists.assert_awaited_once_with(wake=True)
         api.get_playlist.assert_not_awaited()
 
+    async def test_save_renames_and_duplicate_keeps_source(self):
+        coord = self._coordinator()
+        original = {"name": "Travel", "type": "time", "time_offset": 3600,
+                    "list": [{"name": "/gallerys/a/one.jpg", "time": "08:00:00"}]}
+        renamed = dict(original, name="Morning")
+        coord._playlist_details["Travel"] = original
+        coord._api.put_playlist.return_value = True
+        coord._api.get_playlists.side_effect = [[original], [original, renamed], [renamed]]
+        self.assertTrue(await coord.async_save_playlist(original, original_name="Travel"))
+        coord._api.get_playlists.assert_not_awaited()
+        self.assertTrue(await coord.async_save_playlist(renamed, original_name="Travel"))
+        coord._api.delete_playlist.assert_awaited_once_with("Travel")
+        self.assertIsNone(coord.cached_playlist("Travel"))
+        duplicate = dict(renamed, name="Morning (copy)")
+        self.assertTrue(await coord.async_save_playlist(duplicate, original_name=None))
+        self.assertEqual(coord.cached_playlist("Morning"), renamed)
+        self.assertEqual(coord.cached_playlist("Morning (copy)"), duplicate)
+        coord._api.delete_playlist.assert_awaited_once()
+
+    async def test_duplicate_cannot_overwrite_an_existing_name(self):
+        coord = self._coordinator()
+        coord._api.get_playlists.return_value = [{"name": "Taken"}]
+        with self.assertRaises(HomeAssistantError) as raised:
+            await coord.async_save_playlist({"name": "taken", "list": []}, original_name=None)
+        self.assertEqual(raised.exception.translation_key, "playlist_name_taken")
+        coord._api.put_playlist.assert_not_awaited()
+        coord._api.delete_playlist.assert_not_awaited()
+
+    async def test_rename_checks_destination_before_removing_source(self):
+        original = {"name": "A", "list": []}
+        renamed = {"name": "B", "list": []}
+        for listings, error in [
+            ([None], "list_playlists"),
+            ([[]], "load_playlist"),
+            ([[original, {"name": "b"}]], "playlist_name_taken"),
+            ([[original], [original]], "verify_playlist_rename"),
+        ]:
+            with self.subTest(error=error):
+                coord = self._coordinator()
+                coord._api.get_playlists.side_effect = listings
+                coord._playlist_details["A"] = original
+                coord._api.put_playlist.return_value = True
+                with self.assertRaises(HomeAssistantError) as raised:
+                    await coord.async_save_playlist(renamed, original_name="A")
+                self.assertEqual(raised.exception.translation_key, error)
+                coord._api.delete_playlist.assert_not_awaited()
+                self.assertEqual(coord.cached_playlist("A"), original)
+                if error != "verify_playlist_rename":
+                    coord._api.put_playlist.assert_not_awaited()
+
+    async def test_failed_rename_does_not_lose_original(self):
+        coord = self._coordinator()
+        original = {"name": "A", "list": []}
+        renamed = dict(original, name="B")
+        coord._playlist_details["A"] = original
+        coord._api.get_playlists.return_value = [original]
+        coord._api.put_playlist.return_value = False
+        self.assertFalse(await coord.async_save_playlist(renamed, original_name="A"))
+        coord._api.delete_playlist.assert_not_awaited()
+        coord._api.put_playlist.return_value = True
+        coord._api.delete_playlist.return_value = False
+        coord._api.get_playlists.side_effect = [[original], [original, renamed], [original, renamed]]
+        with self.assertRaises(HomeAssistantError) as raised:
+            await coord.async_save_playlist(renamed, original_name="A")
+        self.assertEqual(raised.exception.translation_key, "finish_playlist_rename")
+        self.assertEqual(coord.cached_playlist("A"), original)
+        self.assertEqual(coord.cached_playlist("B"), renamed)
+
     async def test_append_photo_preserves_playlist_and_skips_duplicates(self):
         coord = self._coordinator()
         existing = {"name": "/gallerys/a/one.jpg", "duration": 7200}
@@ -260,6 +328,23 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
         coord._api.put_playlist.assert_awaited_once_with(updated)
         coord._api.get_playlist.assert_not_called()
         self.assertEqual(original["list"], [existing])
+
+    async def test_remove_one_scheduled_occurrence(self):
+        coord = self._coordinator()
+        path = "/gallerys/a/one.jpg"
+        morning = {"name": path, "time": "08:00:00"}
+        evening = {"name": path, "time": "18:00:00"}
+        original = {"name": "Daily", "type": "time", "time_offset": -3600, "list": [morning, evening]}
+        coord._playlist_details["Daily"] = original
+        with self.assertRaises(HomeAssistantError):
+            await coord.async_remove_photo_from_playlist("Daily", 1, "/gallerys/a/other.jpg")
+        coord._api.put_playlist.assert_not_awaited()
+        coord._api.put_playlist.side_effect = [False, True]
+        with self.assertRaises(HomeAssistantError):
+            await coord.async_remove_photo_from_playlist("Daily", 1, path)
+        self.assertEqual(coord.cached_playlist("Daily"), original)
+        await coord.async_remove_photo_from_playlist("Daily", 1, path)
+        self.assertEqual(coord.cached_playlist("Daily"), {**original, "list": [morning]})
 
     async def test_append_to_timed_playlist_only_updates_cache_on_success(self):
         coord = self._coordinator()
