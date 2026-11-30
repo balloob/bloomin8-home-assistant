@@ -1,12 +1,10 @@
 """Read bounded image inputs for frame uploads and previews."""
 
 import asyncio
-from functools import partial
 from io import BytesIO
 from pathlib import Path
 
 import aiohttp
-from homeassistant.components.image_upload.const import FOLDER_IMAGE
 from homeassistant.components.media_player.browse_media import async_process_play_media_url
 from homeassistant.components.media_source import PlayMedia
 from homeassistant.core import HomeAssistant
@@ -45,14 +43,10 @@ def open_image(data: bytes) -> Image.Image:
     return image
 
 
-def read_local_image(hass: HomeAssistant, path: Path, *, source_id: str | None = None) -> bytes:
+def read_local_image(hass: HomeAssistant, path: Path) -> bytes:
     path = path.resolve(strict=True)
     if not hass.config.is_allowed_path(str(path)):
-        roots = list(hass.config.media_dirs.values()) if source_id else []
-        if source_id and source_id.startswith("media-source://image_upload/"):
-            roots.append(hass.config.path(FOLDER_IMAGE))
-        if not any(path.is_relative_to(Path(root).resolve()) for root in roots):
-            raise ValueError("Image unavailable")
+        raise ValueError("Image unavailable")
     if not path.is_file() or path.stat().st_size > MAX_IMAGE_BYTES:
         raise ValueError("Image unavailable")
     with path.open("rb") as file:
@@ -62,11 +56,11 @@ def read_local_image(hass: HomeAssistant, path: Path, *, source_id: str | None =
     return data
 
 
-async def download_image(hass: HomeAssistant, url: str, *, signed_local: bool = False) -> bytes:
+async def download_image(hass: HomeAssistant, url: str) -> bytes:
     parsed = URL(url)
     if parsed.scheme not in ("http", "https") or not parsed.host or parsed.user is not None:
         raise ValueError("Image unavailable")
-    if not signed_local and not hass.config.is_allowed_external_url(str(parsed)):
+    if not hass.config.is_allowed_external_url(str(parsed)):
         raise ValueError("Image unavailable")
     async with async_get_clientsession(hass).get(
         parsed, allow_redirects=False, auto_decompress=False,
@@ -77,9 +71,9 @@ async def download_image(hass: HomeAssistant, url: str, *, signed_local: bool = 
         return await read_bounded(response, MAX_IMAGE_BYTES)
 
 
-async def read_resolved_image(hass: HomeAssistant, item: PlayMedia, source_id: str) -> bytes:
+async def read_resolved_image(hass: HomeAssistant, item: PlayMedia) -> bytes:
     if item.path is not None:
-        return await hass.async_add_executor_job(partial(read_local_image, hass, item.path, source_id=source_id))
+        return await hass.async_add_executor_job(read_local_image, hass, item.path)
     relative = item.url.startswith("/") and not item.url.startswith("//") and "\\" not in item.url
     url = async_process_play_media_url(hass, item.url) if relative else item.url
-    return await download_image(hass, url, signed_local=relative)
+    return await download_image(hass, url)

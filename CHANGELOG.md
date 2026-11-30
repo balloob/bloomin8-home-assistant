@@ -7,7 +7,7 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 
 ## [Unreleased]
 
-- Upload and delete actions require an administrator and a frame target. Direct image sources use Home Assistant’s allowlists. Wi-Fi setup identifies the Bluetooth recipient, and the integration verifies the frame before accepting a changed IP address.
+- Upload and delete actions require an administrator and a frame target. Image files and URLs use Home Assistant’s allowlists, including sources resolved by the media picker. Wi-Fi setup identifies the Bluetooth recipient, and the integration verifies the frame before accepting a changed IP address.
 
 ### Wi-Fi setup
 - Wi-Fi onboarding turns off scheduled upstream image pulls on the frame.

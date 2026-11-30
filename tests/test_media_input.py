@@ -40,33 +40,35 @@ class MediaInputTests(IsolatedAsyncioTestCase):
         with self.assertRaises(UnidentifiedImageError):
             media_input.open_image(data.getvalue())
 
-    def test_paths_respect_source_and_resolved_directory(self):
+    async def test_resolved_media_uses_home_assistant_allowlists(self):
         root = Path(self.enterContext(TemporaryDirectory()))
-        media = root / "media"
-        media.mkdir()
-        external = root / "file.jpg"
-        external.write_bytes(b"photo")
-        uploaded = root / "image"
-        uploaded.mkdir()
-        original = uploaded / "original"
-        original.write_bytes(b"uploaded")
-        link = media / "link.jpg"
-        link.symlink_to(external)
-        hass = Mock()
+        path = root / "original"
+        path.write_bytes(b"photo")
+        link = root / "link.jpg"
+        link.symlink_to(path)
+        hass = Mock(async_add_executor_job=AsyncMock(side_effect=lambda fn, *args: fn(*args)))
         hass.config.is_allowed_path.return_value = False
-        hass.config.media_dirs = {"local": str(media)}
-        hass.config.path.return_value = str(uploaded)
-        for path, source in [(link, "media-source://media_source/local/link.jpg"), (original, None)]:
-            with self.assertRaises(ValueError):
-                media_input.read_local_image(hass, path, source_id=source)
-        self.assertEqual(media_input.read_local_image(hass, original, source_id="media-source://image_upload/item"), b"uploaded")
-        file = media / "photo.jpg"
-        file.write_bytes(b"ok")
-        self.assertEqual(media_input.read_local_image(hass, file, source_id="media-source://media_source/local/photo.jpg"), b"ok")
+        item = Mock(path=link, url="/api/image/serve/example/original")
+        with self.assertRaises(ValueError):
+            await media_input.read_resolved_image(hass, item)
+        hass.config.is_allowed_path.assert_called_once_with(str(path))
+
         hass.config.is_allowed_path.return_value = True
-        self.assertEqual(media_input.read_local_image(hass, external), b"photo")
+        self.assertEqual(await media_input.read_resolved_image(hass, item), b"photo")
         with patch.object(media_input, "MAX_IMAGE_BYTES", 2), self.assertRaises(ValueError):
-            media_input.read_local_image(hass, external)
+            media_input.read_local_image(hass, path)
+
+        item.path = None
+        url = "https://home.example/api/image/serve/example/original?authSig=test"
+        hass.config.is_allowed_external_url.return_value = False
+        with (
+            patch.object(media_input, "async_process_play_media_url", return_value=url),
+            patch.object(media_input, "async_get_clientsession") as session,
+            self.assertRaises(ValueError),
+        ):
+            await media_input.read_resolved_image(hass, item)
+        hass.config.is_allowed_external_url.assert_called_once_with(url)
+        session.assert_not_called()
 
     async def test_disallowed_sources_and_unreadable_images_share_one_error(self):
         hass = Mock(async_add_executor_job=AsyncMock(side_effect=lambda fn, *args: fn(*args)))

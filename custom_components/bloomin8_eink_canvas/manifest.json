@@ -1,7 +1,7 @@
 {
     "domain": "bloomin8_eink_canvas",
     "name": "BLOOMIN8 E-Ink Canvas",
-    "after_dependencies": ["bluetooth", "image_upload"],
+    "after_dependencies": ["bluetooth"],
     "bluetooth": [
         {
             "connectable": true,

@@ -537,7 +537,7 @@ class FrameControlTests(IsolatedAsyncioTestCase):
 
     async def test_upload_image_from_media_picker(self):
         hass = Mock()
-        hass.async_add_executor_job = AsyncMock(side_effect=lambda fn: fn())
+        hass.async_add_executor_job = AsyncMock(side_effect=lambda fn, *args: fn(*args))
         api = AsyncMock()
         entry = Mock(entry_id="frame", options={})
         coordinator = Mock(data={"width": 1200}, async_request_refresh=AsyncMock(), async_refresh_frame=AsyncMock())
