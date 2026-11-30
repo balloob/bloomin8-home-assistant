@@ -1150,32 +1150,57 @@ class Bloomin8LibraryPanel extends LitElement {
 
   _renderRipples() {
     const state = this._ripples;
+    const catalog = state?.catalog;
     const options = [{ name: null }, ...(state?.items ?? [])];
     if (state?.current && !options.some(({ name }) => name === state.current)) {
-      options.push({ name: state.current, builtin: true });
+      options.push({ name: state.current, removable: false });
     }
     return html`
       <section class="ripple-manager">
         ${this._dialogHeading("Manage ripple effects")}
         ${state ? html`
-          <div class="ripple-list" role="radiogroup" aria-label="Active ripple effect">
-            ${options.map(({ name, builtin }) => html`
-              <div class="ripple-row">
-                <label>
-                  <input type="radio" name="ripple" .checked=${this._rippleChoice === name} ?disabled=${this._busy}
-                    @change=${() => { this._rippleChoice = name; }}>
-                  ${name ?? "Off"}
-                </label>
-                ${name && !builtin ? html`
-                  <button type="button" class="button button-icon button-ghost ripple-delete" aria-label=${`Delete ${name}`}
-                    title=${`Delete ${name}`} ?disabled=${this._busy}
-                    @click=${(event) => this._changeRipple("delete", name, event.currentTarget)}>
-                    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                      stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-                      <path d="M3 6h18M9 6V4h6v2m4 0-1 14H6L5 6m5 4v6m4-6v6"/>
-                    </svg>
-                  </button>` : nothing}
-              </div>`)}
+          <div class="ripple-scroll">
+            <div class="ripple-list" role="radiogroup" aria-label="Active ripple effect">
+              ${options.map(({ name, builtin, removable }) => {
+                const preset = catalog && Object.hasOwn(catalog.names, name) ? catalog.names[name] : undefined;
+                const author = builtin || name === "Logo_Ripple" ? "BLOOMIN8" : preset ? catalog.author : undefined;
+                return html`
+                  <div class="ripple-row">
+                    <label>
+                      <input type="radio" name="ripple" .checked=${this._rippleChoice === name} ?disabled=${this._busy}
+                        @change=${() => { this._rippleChoice = name; }}>
+                      <span class="ripple-caption">${preset ? preset.replaceAll("_", " ") : name ?? "Off"}
+                        ${author ? html`<small>by ${author}${preset && catalog.untested ? " · Untested" : ""}</small>` : nothing}
+                      </span>
+                    </label>
+                    ${name && !builtin && removable !== false ? html`
+                      <button type="button" class="button button-icon button-ghost ripple-delete" aria-label=${`Delete ${name}`}
+                        title=${`Delete ${name}`} ?disabled=${this._busy}
+                        @click=${(event) => this._changeRipple("delete", name, event.currentTarget)}>
+                        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                          stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                          <path d="M3 6h18M9 6V4h6v2m4 0-1 14H6L5 6m5 4v6m4-6v6"/>
+                        </svg>
+                      </button>` : nothing}
+                  </div>`;
+              })}
+            </div>
+            ${catalog ? html`<details class="preset-catalog">
+              <summary>Community presets</summary>
+              ${catalog.untested ? html`<p>Untested on the 10″ Canvas.
+                <a href="https://github.com/balloobbot/bloomin8-home-assistant/issues/4" target="_blank" rel="noopener noreferrer">Report your results ↗</a></p>` : nothing}
+              <div class="ripple-list">
+                ${Object.entries(catalog.names).map(([id, title]) => {
+                  const installed = options.some(({ name }) => name === id);
+                  return html`<div class="ripple-row">
+                    <span class="ripple-caption">${title.replaceAll("_", " ")}<small>by ${catalog.author}</small></span>
+                    <button type="button" class="button" ?disabled=${this._busy || installed}
+                      aria-label=${`${installed ? "Installed" : "Install"} ${title.replaceAll("_", " ")}`}
+                      @click=${(event) => this._changeRipple("install", id, event.currentTarget)}>${installed ? "Installed" : "Install"}</button>
+                  </div>`;
+                })}
+              </div>
+            </details>` : nothing}
           </div>
           <div class="actions">
             <input type="file" id="ripple-file" hidden accept=".bin,.gz" @change=${this._uploadRipple}>

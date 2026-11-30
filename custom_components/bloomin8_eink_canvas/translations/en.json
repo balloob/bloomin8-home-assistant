@@ -205,6 +205,9 @@
         "ripple_missing": {
             "message": "This effect is no longer installed. Reopen the dialog to refresh the list."
         },
+        "ripple_preset_model": {
+            "message": "No bundled ripple presets are available for this screen model."
+        },
         "ripple_builtin": {
             "message": "Built-in effects cannot be replaced or deleted."
         },

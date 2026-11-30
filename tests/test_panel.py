@@ -57,6 +57,36 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
         with self.assertRaises(panel.vol.Invalid):
             panel._ws_ripples._ws_schema(msg | {"action": {"operation": "delete", "name": "../x"}})
 
+    async def test_install_bundled_presets_for_the_selected_screen(self):
+        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda func, *args: func(*args))
+        self.api.async_manage_ripples.return_value = {"items": [], "current": None}
+        for model, size in (("EL285TW2", 6635756), ("EL100UF1", 1920000)):
+            self.coordinator.data["screen_model"] = model
+            for name in panel._RIPPLE_PRESETS:
+                msg = panel._ws_ripples._ws_schema({
+                    "id": 1, "type": f"{panel.DOMAIN}/ripples", "entry_id": "one",
+                    "action": {"operation": "install", "name": name},
+                })
+                await unwrap(panel._ws_ripples)(self.hass, self.connection, msg)
+                call = self.api.async_manage_ripples.await_args
+                self.assertEqual(call.args, ("upload", name))
+                data = call.kwargs["data"]
+                if model == "EL285TW2":
+                    data = gzip.decompress(data)
+                self.assertEqual(len(data), size)
+                catalog = self.connection.send_result.call_args.args[1]["catalog"]
+                self.assertEqual(catalog["untested"], model == "EL100UF1")
+                self.assertEqual(catalog["author"], "Kyle Eckrich")
+                self.assertEqual(len(catalog["names"]), 10)
+        with self.assertRaises(panel.vol.Invalid):
+            panel._ws_ripples._ws_schema(msg | {"action": {"operation": "install", "name": "../Heart"}})
+        self.api.reset_mock()
+        self.coordinator.data["screen_model"] = "EL133UF1"
+        with self.assertRaises(HomeAssistantError) as raised:
+            await unwrap(panel._ws_ripples)(self.hass, self.connection, msg)
+        self.assertEqual(raised.exception.translation_key, "ripple_preset_model")
+        self.api.async_manage_ripples.assert_not_awaited()
+
     async def test_ripple_file_upload(self):
         self.hass.async_add_executor_job = AsyncMock(side_effect=lambda job, *args: job(*args))
         self.coordinator.data = {"width": 4, "height": 3}

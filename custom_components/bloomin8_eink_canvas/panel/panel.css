@@ -529,7 +529,18 @@ fieldset { margin: 0; padding: 0; border: none; min-width: 0; }
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) * 1.4);
 }
-.ripple-manager { display: grid; gap: 16px; }
+.ripple-manager { display: flex; flex-direction: column; gap: 14px; max-height: calc(100dvh - 72px); }
+.ripple-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.ripple-manager .dialog-heading, .ripple-manager .actions { flex-shrink: 0; }
+.ripple-caption { display: grid; gap: 2px; font-weight: 550; }
+.ripple-caption small, .preset-catalog p { color: var(--muted-foreground); font-size: 12px; font-weight: 400; }
+.preset-catalog { margin-top: 14px; }
+.preset-catalog summary { cursor: pointer; font-weight: 600; }
+.preset-catalog[open] summary { margin-bottom: 8px; }
+.preset-catalog p { margin-bottom: 8px; }
+.preset-catalog a { color: var(--foreground); }
+.preset-catalog .ripple-row { padding-block: 5px; justify-content: space-between; gap: 8px; }
+.preset-catalog .button { min-height: 30px; }
 .ripple-list { border: 1px solid var(--border); border-radius: var(--radius); }
 .ripple-row { display: flex; align-items: center; padding: 0 6px 0 12px; min-height: 44px; }
 .ripple-row + .ripple-row { border-top: 1px solid var(--border); }

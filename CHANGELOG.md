@@ -10,6 +10,7 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 - Upload and delete actions require an administrator and a frame target. Image files and URLs use Home Assistant’s allowlists, including sources resolved by the media picker. Wi-Fi setup identifies the Bluetooth recipient, and the integration verifies the frame before accepting a changed IP address.
 
 ### Ripple effects
+- Install community presets by Kyle Eckrich on the 28.5-inch and 10-inch frames. The Library marks the 10-inch set as untested and links to the feedback issue.
 - Manage the frame’s refresh effects from the Library menu. Upload a raw or gzip-compressed effect, choose the active effect, or turn effects off.
 
 ### Wi-Fi setup

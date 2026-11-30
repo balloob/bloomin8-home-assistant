@@ -8,6 +8,7 @@ import json
 import re
 import zlib
 from pathlib import Path
+from zipfile import ZipFile
 
 from aiohttp import web
 from aiohttp.web_request import FileField
@@ -64,6 +65,13 @@ def _image_path(value: str) -> str:
 
 
 _RIPPLE_NAME = vol.All(str, vol.Match(rf"^{RIPPLE_NAME.pattern}\Z"))
+_PRESET_EXTENSIONS = {"EL100UF1": ".bin", "EL285TW2": ".gz"}
+_RIPPLE_PRESETS = {
+    f"{name}_by_keckrich": name for name in (
+        "Center_Rings", "Diamond_Steps", "Flower_Outline", "Four_Ripples", "Heart",
+        "Rain_Curtain", "Sand_Dissolve", "Spinning_Spiral", "Spiral_Vortex", "Twin_Spiral",
+    )
+}
 _IMAGE_PATH = vol.All(str, _image_path)
 _GALLERY = vol.All(_NAME, _segment)
 _PLAYLIST = vol.Any(
@@ -426,11 +434,26 @@ async def _ws_update(hass: HomeAssistant, connection: websocket_api.ActiveConnec
     connection.send_result(msg["id"])
 
 
+def _ripple_panel_state(runtime: RuntimeData, state: dict[str, Any]) -> dict[str, Any]:
+    model = (runtime.coordinator.data or {}).get("screen_model")
+    if model not in _PRESET_EXTENSIONS:
+        return state
+    return state | {"catalog": {
+        "names": _RIPPLE_PRESETS, "author": "Kyle Eckrich", "untested": model == "EL100UF1",
+    }}
+
+
+def _read_ripple_preset(model: str, name: str) -> bytes:
+    with ZipFile(Path(__file__).parent / "ripples" / f"{model}.zip") as archive:
+        return archive.read(_RIPPLE_PRESETS[name] + _PRESET_EXTENSIONS[model])
+
+
 @websocket_api.require_admin
 @websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/ripples", **_ENTRY,
     vol.Required("action"): vol.Any(
         {vol.Required("operation"): "list"},
+        {vol.Required("operation"): "install", vol.Required("name"): vol.In(tuple(_RIPPLE_PRESETS))},
         {vol.Required("operation"): "activate", vol.Required("name"): vol.Any(None, _RIPPLE_NAME)},
         {vol.Required("operation"): "delete", vol.Required("name"): _RIPPLE_NAME},
     ),
@@ -438,8 +461,17 @@ async def _ws_update(hass: HomeAssistant, connection: websocket_api.ActiveConnec
 @websocket_api.async_response
 async def _ws_ripples(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     action = msg["action"]
-    result = await _frame(hass, msg["entry_id"]).api_client.async_manage_ripples(action["operation"], action.get("name"))
-    connection.send_result(msg["id"], result)
+    runtime = _frame(hass, msg["entry_id"])
+    if action["operation"] == "install":
+        model = (runtime.coordinator.data or {}).get("screen_model")
+        if model not in _PRESET_EXTENSIONS:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="ripple_preset_model")
+        name = action["name"]
+        data = await hass.async_add_executor_job(_read_ripple_preset, model, name)
+        result = await runtime.api_client.async_manage_ripples("upload", name, data=data)
+    else:
+        result = await runtime.api_client.async_manage_ripples(action["operation"], action.get("name"))
+    connection.send_result(msg["id"], _ripple_panel_state(runtime, result))
 
 
 def _ripple_size(data: bytes) -> int:
@@ -488,7 +520,7 @@ class PanelRippleUploadView(HomeAssistantView):
             )
         except HomeAssistantError as err:
             raise web.HTTPBadGateway(text=str(err)) from err
-        return web.json_response(state)
+        return web.json_response(_ripple_panel_state(runtime, state))
 
 
 class PanelImageUploadView(HomeAssistantView):
