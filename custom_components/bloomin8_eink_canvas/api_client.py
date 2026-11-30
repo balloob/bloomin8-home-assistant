@@ -29,6 +29,8 @@ from .ble_wake import async_ble_wake
 
 from .const import (
     DOMAIN,
+    MAX_RIPPLE_BYTES,
+    RIPPLE_NAME,
     normalize_bt_mac,
     is_private_frame_ip,
     is_path_segment,
@@ -69,7 +71,6 @@ _RIPPLE_HASHES = {
     "/bloomin8-release.appspot.com/ripples/EL100UF1/Logo_Ripple_1.0.0.bin":
         "505ef6b4d4d46f5e5e7a03922f27dd2f089d3907a52e6258b5096d9b0d7ace2f",
 }
-_MAX_RIPPLE_BYTES = 16 * 1024 * 1024
 
 
 @asynccontextmanager
@@ -100,6 +101,7 @@ class EinkCanvasApiClient:
         """Initialize the API client."""
         self._hass = hass
         self._host = host
+        self._ripple_lock = asyncio.Lock()
         self._session = session if session is not None else async_get_clientsession(hass)
 
         self._on_host_changed = on_host_changed
@@ -769,6 +771,76 @@ class EinkCanvasApiClient:
             _LOGGER.debug("Error in update settings: %s", type(err).__name__)
             return False
 
+    async def _read_ripples(self) -> dict[str, Any]:
+        async with self._session.get(
+            f"http://{self._host}/ripple/list", allow_redirects=False, auto_decompress=False,
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as response:
+            if response.status == 404:
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="ripples_unsupported")
+            if response.status != 200:
+                raise ValueError("Could not list ripple effects")
+            state = json.loads(await read_bounded(response))
+        if (
+            not isinstance(state, dict) or not isinstance(state.get("items"), list)
+            or "current" not in state or not isinstance(state["current"], (str, type(None)))
+            or any(not isinstance(item, dict) or not isinstance(item.get("name"), str) for item in state["items"])
+        ):
+            raise ValueError("Invalid ripple list")
+        return state
+
+    async def async_manage_ripples(
+        self, operation: str, name: str | None = None, *, data: bytes | None = None, replace: bool = False,
+    ) -> dict[str, Any]:
+        async with self._ripple_lock:
+            if not await self.async_ensure_awake():
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="asleep")
+            base = f"http://{self._host}/ripple"
+            try:
+                state = await self._read_ripples()
+                if operation == "list":
+                    return state
+                items = {item["name"]: item for item in state["items"]}
+                method, url = "PUT", base
+                options: dict[str, Any] = {"params": {"name": name}}
+                if operation == "activate":
+                    if name is not None and name not in items:
+                        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="ripple_missing")
+                    url, options = f"{base}/current", {"json": {"name": name}}
+                elif name is None or not RIPPLE_NAME.fullmatch(name):
+                    raise ValueError("Invalid ripple name")
+                elif items.get(name, {}).get("builtin"):
+                    raise HomeAssistantError(translation_domain=DOMAIN, translation_key="ripple_builtin")
+                elif operation == "delete":
+                    if name not in items:
+                        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="ripple_missing")
+                    method = "DELETE"
+                elif operation == "upload" and data:
+                    if name in items and not replace:
+                        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="ripple_exists")
+                    limit = state.get("max")
+                    if name not in items and type(limit) is int and len(items) >= limit:
+                        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="ripples_full")
+                    form = aiohttp.FormData()
+                    if data.startswith(b"\x1f\x8b"):
+                        options["params"]["encoding"] = "gzip"
+                        form.add_field("ripple", data, filename=f"{name}.bin.gz", content_type="application/octet-stream")
+                    else:
+                        form.add_field("file", data, filename=f"{name}.bin", content_type="application/octet-stream")
+                    options["data"] = form
+                else:
+                    raise ValueError("Invalid ripple operation")
+                async with self._session.request(
+                    method, url, **options, allow_redirects=False, auto_decompress=False,
+                    timeout=aiohttp.ClientTimeout(total=120 if data else 10),
+                ) as response:
+                    if response.status != 200:
+                        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="ripple_rejected",
+                                                 translation_placeholders={"status": str(response.status)})
+                return await self._read_ripples()
+            except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="ripple_request") from err
+
     async def async_install_default_ripple(self, screen_model: str) -> None:
         """Select the vendor's default ripple when provisioning Wi-Fi."""
         base = f"http://{self._host}/ripple"
@@ -791,14 +863,14 @@ class EinkCanvasApiClient:
             if not isinstance(preset, dict) or preset.get("device_type") != screen_model:
                 return
             name = preset.get("name")
-            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", name):
+            if not isinstance(name, str) or not RIPPLE_NAME.fullmatch(name):
                 return
 
             if not any(isinstance(item, dict) and item.get("name") == name for item in items):
                 if items:
                     return
                 url, size = preset.get("downloadUrl"), preset.get("file_size")
-                if not isinstance(url, str) or type(size) is not int or not 0 < size <= _MAX_RIPPLE_BYTES:
+                if not isinstance(url, str) or type(size) is not int or not 0 < size <= MAX_RIPPLE_BYTES:
                     return
                 location = urlsplit(url)
                 if location.scheme != "https" or location.netloc != "storage.googleapis.com":
@@ -819,8 +891,8 @@ class EinkCanvasApiClient:
                     raise ValueError("Unexpected ripple digest")
                 if location.path.endswith(".gz"):
                     decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
-                    ripple = await self._hass.async_add_executor_job(decoder.decompress, ripple, _MAX_RIPPLE_BYTES + 1)
-                    if not decoder.eof or not 0 < len(ripple) <= _MAX_RIPPLE_BYTES:
+                    ripple = await self._hass.async_add_executor_job(decoder.decompress, ripple, MAX_RIPPLE_BYTES + 1)
+                    if not decoder.eof or not 0 < len(ripple) <= MAX_RIPPLE_BYTES:
                         raise ValueError("Invalid compressed ripple")
                 form = aiohttp.FormData()
                 form.add_field("file", ripple, filename=f"{name}.bin", content_type="application/octet-stream")

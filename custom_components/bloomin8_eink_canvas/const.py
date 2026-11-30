@@ -5,6 +5,8 @@ import re
 from ipaddress import IPv4Address, IPv4Network
 
 DOMAIN = "bloomin8_eink_canvas"
+RIPPLE_NAME = re.compile(r"[A-Za-z0-9_-]{1,32}")
+MAX_RIPPLE_BYTES = 16 * 1024 * 1024
 
 # API Endpoints - System APIs
 ENDPOINT_STATUS = "/state"  # Endpoint for checking device status

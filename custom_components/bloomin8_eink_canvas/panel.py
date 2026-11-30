@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 import json
+import re
+import zlib
 from pathlib import Path
 
 from aiohttp import web
@@ -32,6 +34,8 @@ from .const import (
     DEFAULT_FILL_MODE,
     DEFAULT_ORIENTATION,
     DOMAIN,
+    MAX_RIPPLE_BYTES,
+    RIPPLE_NAME,
     FILL_MODE_COVER,
     is_path_segment,
 )
@@ -59,6 +63,7 @@ def _image_path(value: str) -> str:
     return value
 
 
+_RIPPLE_NAME = vol.All(str, vol.Match(rf"^{RIPPLE_NAME.pattern}\Z"))
 _IMAGE_PATH = vol.All(str, _image_path)
 _GALLERY = vol.All(_NAME, _segment)
 _PLAYLIST = vol.Any(
@@ -91,7 +96,8 @@ async def async_setup_panel(hass: HomeAssistant) -> None:
     )
     hass.data[_MODULE_URL] = f"{_ASSET_URL}/panel.js?v={revision}"
     hass.http.register_view(PanelImageUploadView)
-    for command in (_ws_frames, _ws_galleries, _ws_playlists, _ws_refresh, _ws_preview, _ws_update):
+    hass.http.register_view(PanelRippleUploadView)
+    for command in (_ws_ripples, _ws_frames, _ws_galleries, _ws_playlists, _ws_refresh, _ws_preview, _ws_update):
         websocket_api.async_register_command(hass, command)
 
 
@@ -418,6 +424,71 @@ async def _ws_update(hass: HomeAssistant, connection: websocket_api.ActiveConnec
     if operation == "show_image":
         await runtime.coordinator.async_request_refresh()
     connection.send_result(msg["id"])
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/ripples", **_ENTRY,
+    vol.Required("action"): vol.Any(
+        {vol.Required("operation"): "list"},
+        {vol.Required("operation"): "activate", vol.Required("name"): vol.Any(None, _RIPPLE_NAME)},
+        {vol.Required("operation"): "delete", vol.Required("name"): _RIPPLE_NAME},
+    ),
+})
+@websocket_api.async_response
+async def _ws_ripples(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    action = msg["action"]
+    result = await _frame(hass, msg["entry_id"]).api_client.async_manage_ripples(action["operation"], action.get("name"))
+    connection.send_result(msg["id"], result)
+
+
+def _ripple_size(data: bytes) -> int:
+    if not data.startswith(b"\x1f\x8b"):
+        return len(data)
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    size = len(decoder.decompress(data, MAX_RIPPLE_BYTES + 1))
+    if not decoder.eof or decoder.unused_data or size > MAX_RIPPLE_BYTES:
+        raise ValueError("Invalid compressed effect")
+    return size
+
+
+class PanelRippleUploadView(HomeAssistantView):
+    url = f"/api/{DOMAIN}/{{entry_id}}/ripple"
+    name = f"api:{DOMAIN}:panel_ripple"
+
+    @require_admin
+    async def post(self, request: web.Request, entry_id: str) -> web.Response:
+        hass = request.app[KEY_HASS]
+        try:
+            runtime = _frame(hass, entry_id)
+        except HomeAssistantError as err:
+            raise web.HTTPNotFound(text=str(err)) from err
+        form = await request.post()
+        file = form.get("file")
+        if not isinstance(file, FileField) or not (match := re.fullmatch(
+            rf"({RIPPLE_NAME.pattern})(?:\.bin(?:\.gz)?|\.gz)", file.filename, re.IGNORECASE | re.ASCII
+        )):
+            raise web.HTTPBadRequest(text="Choose a .bin or .gz file with a name of 1–32 letters, numbers, hyphens, or underscores.")
+        data = await hass.async_add_executor_job(file.file.read, MAX_RIPPLE_BYTES + 1)
+        if len(data) > MAX_RIPPLE_BYTES:
+            raise web.HTTPRequestEntityTooLarge(max_size=MAX_RIPPLE_BYTES, actual_size=len(data))
+        if file.filename.lower().endswith(".gz") and not data.startswith(b"\x1f\x8b"):
+            raise web.HTTPBadRequest(text="This file does not contain a gzip effect.")
+        try:
+            size = await hass.async_add_executor_job(_ripple_size, data)
+        except (ValueError, zlib.error) as err:
+            raise web.HTTPBadRequest(text="The compressed effect is invalid or exceeds 16 MiB.") from err
+        info = runtime.coordinator.data or {}
+        width, height = info.get("width"), info.get("height")
+        if not size or (type(width) is int and type(height) is int and size < width * height):
+            raise web.HTTPBadRequest(text="This effect is too small for the selected frame.")
+        try:
+            state = await runtime.api_client.async_manage_ripples(
+                "upload", match[1], data=data, replace=form.get("replace") == "true",
+            )
+        except HomeAssistantError as err:
+            raise web.HTTPBadGateway(text=str(err)) from err
+        return web.json_response(state)
 
 
 class PanelImageUploadView(HomeAssistantView):

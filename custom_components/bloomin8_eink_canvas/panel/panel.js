@@ -60,6 +60,8 @@ class Bloomin8LibraryPanel extends LitElement {
     _section: { state: true },
     _galleries: { state: true },
     _gallery: { state: true },
+    _ripples: { state: true },
+    _rippleChoice: { state: true },
     _managedGallery: { state: true },
     _libraryImages: { state: true },
     _previewImage: { state: true },
@@ -234,7 +236,12 @@ class Bloomin8LibraryPanel extends LitElement {
     } else {
       this.renderRoot.querySelector(".library-dialog").close();
       const managingGalleries = this._section === "manage-galleries";
+      const managingRipples = this._section === "ripples";
       this._section = undefined;
+      if (managingRipples) {
+        this._error = "";
+        return;
+      }
       this._playlist = undefined;
       if (managingGalleries) return;
       this._run(() => Promise.all([this._loadPlaylists(), this._loadAllPhotos()]));
@@ -974,6 +981,12 @@ class Bloomin8LibraryPanel extends LitElement {
                   }}>Show pre-dithered file…</button>
                   <button type="button" class="button button-ghost" ?disabled=${this._busy} @click=${(event) => {
                     event.currentTarget.closest("details").open = false;
+                    this._ripples = undefined;
+                    this._openSection("ripples");
+                    this._changeRipple("list");
+                  }}>Manage ripple effects…</button>
+                  <button type="button" class="button button-ghost" ?disabled=${this._busy} @click=${(event) => {
+                    event.currentTarget.closest("details").open = false;
                     this._refresh();
                   }}>Refresh library</button>
                   ${this._gallery ? html`
@@ -1009,6 +1022,7 @@ class Bloomin8LibraryPanel extends LitElement {
   }
 
   _renderSection() {
+    if (this._section === "ripples") return this._renderRipples();
     if (this._section === "battery") return this._renderBatteryOptions();
     if (this._section === "manage-galleries") return this._renderGalleryManager();
     if (this._adding) return this._renderPicker();
@@ -1098,6 +1112,80 @@ class Bloomin8LibraryPanel extends LitElement {
   get _shortPlaylists() {
     return this._playlists.filter(({ shortest_duration }) =>
       Number.isFinite(shortest_duration) && shortest_duration < SECONDS_PER_HOUR);
+  }
+
+  _setRipples(state) {
+    this._ripples = { ...state, current: state.current || null };
+    this._rippleChoice = this._ripples.current;
+  }
+
+  _changeRipple(operation, name, button) {
+    if (operation === "delete" && !window.confirm(`Delete “${name}” from this frame?`)) return;
+    this._run(async () => {
+      const action = name === undefined ? { operation } : { operation, name };
+      this._setRipples(await this._call("ripples", { action }));
+    }, button);
+  }
+
+  _uploadRipple(event) {
+    const input = event.currentTarget;
+    const file = input.files[0];
+    input.value = "";
+    if (!file) return;
+    const name = file.name.replace(/(?:\.bin(?:\.gz)?|\.gz)$/i, "");
+    const replace = this._ripples.items.some((item) => item.name === name);
+    if (replace && !window.confirm(`Replace “${name}” on this frame?`)) return;
+    const body = new FormData();
+    body.set("file", file);
+    body.set("replace", String(replace));
+    this._run(async () => {
+      const response = await this._hass.fetchWithAuth(
+        `/api/${DOMAIN}/${encodeURIComponent(this._frameId)}/ripple`, { method: "POST", body },
+      );
+      if (!response.ok) throw new Error(await response.text() || "The effect could not be uploaded.");
+      this._setRipples(await response.json());
+      this._notice = "Ripple effect uploaded.";
+    }, this.renderRoot.getElementById("add-ripple"));
+  }
+
+  _renderRipples() {
+    const state = this._ripples;
+    const options = [{ name: null }, ...(state?.items ?? [])];
+    if (state?.current && !options.some(({ name }) => name === state.current)) {
+      options.push({ name: state.current, builtin: true });
+    }
+    return html`
+      <section class="ripple-manager">
+        ${this._dialogHeading("Manage ripple effects")}
+        ${state ? html`
+          <div class="ripple-list" role="radiogroup" aria-label="Active ripple effect">
+            ${options.map(({ name, builtin }) => html`
+              <div class="ripple-row">
+                <label>
+                  <input type="radio" name="ripple" .checked=${this._rippleChoice === name} ?disabled=${this._busy}
+                    @change=${() => { this._rippleChoice = name; }}>
+                  ${name ?? "Off"}
+                  ${name === state.current ? html`<span class="playback-badge">Active</span>` : nothing}
+                </label>
+                ${name && !builtin ? html`
+                  <button type="button" class="button button-icon button-ghost ripple-delete" aria-label=${`Delete ${name}`}
+                    title=${`Delete ${name}`} ?disabled=${this._busy}
+                    @click=${(event) => this._changeRipple("delete", name, event.currentTarget)}>
+                    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                      stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M3 6h18M9 6V4h6v2m4 0-1 14H6L5 6m5 4v6m4-6v6"/>
+                    </svg>
+                  </button>` : nothing}
+              </div>`)}
+          </div>
+          <div class="actions">
+            <input type="file" id="ripple-file" hidden accept=".bin,.gz" @change=${this._uploadRipple}>
+            <button type="button" class="button" id="add-ripple" ?disabled=${this._busy}
+              @click=${() => this.renderRoot.getElementById("ripple-file").click()}><span aria-hidden="true">＋</span>Add effect</button>
+            <button type="button" class="button button-primary" ?disabled=${this._busy || this._rippleChoice === state.current}
+              @click=${(event) => this._changeRipple("activate", this._rippleChoice, event.currentTarget)}>Save active</button>
+          </div>` : nothing}
+      </section>`;
   }
 
   _renderBatteryOptions() {

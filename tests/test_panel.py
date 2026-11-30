@@ -1,3 +1,4 @@
+import gzip
 import json
 from inspect import unwrap
 from io import BytesIO
@@ -28,8 +29,9 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
         self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work, *args: work(*args))
         with patch.object(panel.websocket_api, "async_register_command") as register:
             await panel.async_setup_panel(self.hass)
-        self.assertEqual(register.call_count, 6)
-        self.hass.http.register_view.assert_called_once_with(panel.PanelImageUploadView)
+        self.assertEqual(register.call_count, 7)
+        self.assertEqual([call.args[0] for call in self.hass.http.register_view.call_args_list],
+                         [panel.PanelImageUploadView, panel.PanelRippleUploadView])
         with (
             patch.object(panel.frontend, "async_panel_exists", side_effect=[False, True]),
             patch.object(panel.panel_custom, "async_register_panel") as show,
@@ -40,6 +42,58 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
         self.assertTrue(show.call_args.kwargs["embed_iframe"])
         self.assertTrue(show.call_args.kwargs["require_admin"])
         self.assertNotIn("config_panel_domain", show.call_args.kwargs)
+
+    async def test_ripple_dialog_uses_admin_commands_for_selected_frame(self):
+        for action in ({"operation": "list"}, {"operation": "activate", "name": None}, {"operation": "delete", "name": "Rain"}):
+            msg = panel._ws_ripples._ws_schema({
+                "id": 1, "type": f"{panel.DOMAIN}/ripples", "entry_id": "one", "action": action,
+            })
+            await unwrap(panel._ws_ripples)(self.hass, self.connection, msg)
+            self.api.async_manage_ripples.assert_awaited_with(action["operation"], action.get("name"))
+            self.connection.send_result.assert_called_with(1, self.api.async_manage_ripples.return_value)
+        self.connection.user.is_admin = False
+        with self.assertRaises(Unauthorized):
+            panel._ws_ripples(self.hass, self.connection, msg)
+        with self.assertRaises(panel.vol.Invalid):
+            panel._ws_ripples._ws_schema(msg | {"action": {"operation": "delete", "name": "../x"}})
+
+    async def test_ripple_file_upload(self):
+        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda job, *args: job(*args))
+        self.coordinator.data = {"width": 4, "height": 3}
+        view = panel.PanelRippleUploadView()
+        data = gzip.compress(bytes(12))
+        self.api.async_manage_ripples.return_value = {"items": [{"name": "Rain"}], "current": None}
+
+        async def upload(filename, payload):
+            form = {"file": FileField("file", filename, BytesIO(payload), "application/octet-stream", {}), "replace": "true"}
+            request = Mock(app={panel.KEY_HASS: self.hass}, post=AsyncMock(return_value=form))
+            return await unwrap(view.post)(view, request, "one")
+
+        for filename, payload in [("Rain.BIN.GZ", data), ("Rain.gz", data), ("Rain.bin", bytes(12))]:
+            response = await upload(filename, payload)
+            self.assertEqual(json.loads(response.body), self.api.async_manage_ripples.return_value)
+            self.api.async_manage_ripples.assert_awaited_with("upload", "Rain", data=payload, replace=True)
+        self.api.reset_mock()
+        for filename, payload in [("../file.bin", data), ("file.png", data), ("x.gz", b"raw"), ("x.gz", data[:-1]),
+                                  ("x.gz", data + b"!"), ("x.bin", b"x"), ("x.bin", b"")]:
+            with self.subTest(filename=filename), self.assertRaises(panel.web.HTTPBadRequest):
+                await upload(filename, payload)
+        with patch.object(panel, "MAX_RIPPLE_BYTES", 32):
+            with self.assertRaises(panel.web.HTTPRequestEntityTooLarge):
+                await upload("Rain.bin", bytes(33))
+            with self.assertRaises(panel.web.HTTPBadRequest):
+                await upload("Rain.gz", gzip.compress(bytes(1000)))
+        self.api.async_manage_ripples.assert_not_awaited()
+        self.api.async_manage_ripples.side_effect = HomeAssistantError("Frame is full")
+        with self.assertRaises(panel.web.HTTPBadGateway):
+            await upload("Rain.gz", data)
+        self.hass.config_entries.async_get_entry.return_value = None
+        with (
+            patch("homeassistant.helpers.translation.async_get_hass", return_value=self.hass),
+            patch("homeassistant.helpers.translation.async_get_cached_translations", return_value={}),
+            self.assertRaises(panel.web.HTTPNotFound),
+        ):
+            await upload("Rain.gz", data)
 
     def test_frames_reports_library_sync_state(self):
         registry = self.enterContext(patch.object(panel.er, "async_get")).return_value

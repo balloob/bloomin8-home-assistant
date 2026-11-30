@@ -193,6 +193,27 @@
         }
     },
     "exceptions": {
+        "ripples_unsupported": {
+            "message": "This frame firmware does not support ripple effects."
+        },
+        "ripple_request": {
+            "message": "Could not read ripple effects from the frame. Reopen the dialog to check its current settings."
+        },
+        "ripple_rejected": {
+            "message": "The frame rejected the ripple change (HTTP {status})."
+        },
+        "ripple_missing": {
+            "message": "This effect is no longer installed. Reopen the dialog to refresh the list."
+        },
+        "ripple_builtin": {
+            "message": "Built-in effects cannot be replaced or deleted."
+        },
+        "ripple_exists": {
+            "message": "An effect with this name already exists. Refresh the list and confirm replacement."
+        },
+        "ripples_full": {
+            "message": "All effect slots are in use. Remove an effect or replace one with the same name."
+        },
         "asleep": {
             "message": "The frame is asleep or unreachable."
         },

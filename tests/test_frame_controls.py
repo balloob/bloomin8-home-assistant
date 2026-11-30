@@ -42,6 +42,68 @@ class FrameControlTests(IsolatedAsyncioTestCase):
         with Image.open(BytesIO(jpeg)) as result:
             self.assertEqual(result.size, size)
 
+    async def test_ripple_manager_protocol(self):
+        session = MagicMock()
+        api = api_client.EinkCanvasApiClient(Mock(), "frame.local", session=session)
+        api.async_ensure_awake = AsyncMock(return_value=True)
+        state = {"current": "Rain", "max": 2, "items": [{"name": "Rain", "builtin": False}]}
+        session.get.return_value.__aenter__.return_value = json_response(state)
+        session.request.return_value.__aenter__.return_value = Mock(status=200)
+        self.assertEqual(await api.async_manage_ripples("list"), state)
+        session.request.assert_not_called()
+        for name in (None, "Rain"):
+            after = state | {"current": name}
+            session.get.side_effect = [MagicMock(**{"__aenter__.return_value": json_response(value)}) for value in (state, after)]
+            self.assertEqual(await api.async_manage_ripples("activate", name), after)
+            self.assertEqual(session.request.call_args.args, ("PUT", "http://frame.local/ripple/current"))
+            self.assertEqual(session.request.call_args.kwargs["json"], {"name": name})
+        session.get.side_effect = None
+        for data, key, params in [(b"raw", "file", {"name": "Rain"}), (gzip.compress(b"raw"), "ripple", {"name": "Rain", "encoding": "gzip"})]:
+            await api.async_manage_ripples("upload", "Rain", data=data, replace=True)
+            options = session.request.call_args.kwargs
+            self.assertEqual(session.request.call_args.args, ("PUT", "http://frame.local/ripple"))
+            self.assertEqual(options["params"], params)
+            self.assertIn(f'name="{key}"', options["data"]()._parts[0][0].headers["Content-Disposition"])
+            self.assertFalse(options["allow_redirects"])
+        await api.async_manage_ripples("delete", "Rain")
+        self.assertEqual(session.request.call_args.args, ("DELETE", "http://frame.local/ripple"))
+        self.assertEqual(session.request.call_args.kwargs["params"], {"name": "Rain"})
+
+    async def test_ripple_manager_reports_errors(self):
+        session = MagicMock()
+        api = api_client.EinkCanvasApiClient(Mock(), "frame.local", session=session)
+        awake = api.async_ensure_awake = AsyncMock(return_value=True)
+        state = {"current": None, "max": 1, "items": [{"name": "Rain"}]}
+        for operation, name, data, listing, key in [
+            ("upload", "Rain", b"x", state, "ripple_exists"),
+            ("upload", "New", b"x", state, "ripples_full"),
+            ("delete", "Rain", None, state | {"items": [{"name": "Rain", "builtin": True}]}, "ripple_builtin"),
+            ("delete", "New", None, state, "ripple_missing"),
+            ("activate", "New", None, state, "ripple_missing"),
+            ("delete", "../x", None, state, "ripple_request"),
+            ("upload", "New", b"", state, "ripple_request"),
+            ("list", None, None, {"items": [42]}, "ripple_request"),
+        ]:
+            session.get.return_value.__aenter__.return_value = json_response(listing)
+            with self.subTest(key=key), self.assertRaises(HomeAssistantError) as raised:
+                await api.async_manage_ripples(operation, name, data=data)
+            self.assertEqual(raised.exception.translation_key, key)
+        session.request.assert_not_called()
+        for status, key in [(404, "ripples_unsupported"), (503, "ripple_request")]:
+            session.get.return_value.__aenter__.return_value = json_response({}, status)
+            with self.assertRaises(HomeAssistantError) as raised:
+                await api.async_manage_ripples("list")
+            self.assertEqual(raised.exception.translation_key, key)
+        session.get.return_value.__aenter__.return_value = json_response(state)
+        session.request.return_value.__aenter__.return_value = Mock(status=400)
+        with self.assertRaises(HomeAssistantError) as raised:
+            await api.async_manage_ripples("activate", None)
+        self.assertEqual(raised.exception.translation_key, "ripple_rejected")
+        awake.return_value = False
+        with self.assertRaises(HomeAssistantError) as raised:
+            await api.async_manage_ripples("list")
+        self.assertEqual(raised.exception.translation_key, "asleep")
+
     async def test_default_ripple_install_and_selection(self):
         hass = Mock(async_add_executor_job=AsyncMock(side_effect=lambda job, *args: job(*args)))
         session = MagicMock()

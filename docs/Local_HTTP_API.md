@@ -104,7 +104,7 @@ For the complete settings fields, timestamp formats, and server callbacks, see t
 | Method and path | Request | Response or effect | Evidence |
 | --- | --- | --- | --- |
 | `GET /ripple/list` | No parameters | JSON object with `current` and `items`. The client reads each item's `name`. | Live, client |
-| `PUT /ripple` | Query `name`. Multipart binary field `file` containing a ripple preset. | Stores the preset. The client expects HTTP 200. | Firmware, client |
+| `PUT /ripple` | Query `name` supplies the stored effect name. For a raw `.bin`, use multipart field `file`. For gzip data, add query `encoding=gzip` and use multipart field `ripple`. | Stores the preset or replaces the existing preset with that name. The client expects HTTP 200. | Firmware, client |
 | `PUT /ripple/current` | JSON `{"name":"Logo_Ripple"}` to select, or `{"name":null}` to disable | Changes the selected refresh effect. The client expects HTTP 200 for selection. | Firmware, client |
 | `DELETE /ripple` | Query `name` | Removes the named preset. Response shape unverified. | Firmware |
 | `GET /log/config` | No parameters documented | Logging configuration. The firmware names the fields `log_on` and `log_keep_days`. | Live route, firmware fields |
@@ -116,5 +116,7 @@ For the complete settings fields, timestamp formats, and server callbacks, see t
 | `POST /update` | Multipart firmware package | The empty-body route check returned `{"status":"fail"}`. The firmware handler builds a result with `status`, `c5`, `p4`, and `n32`. Successful installation was not verified. | Live empty request, firmware |
 | `POST /ripple/update` | Multipart display-controller update, field `update` | Updates the display controller firmware. Response shape unverified. | Firmware |
 | `POST /waveform/update` | Display waveform data. Request fields unverified. | Writes the waveform partition. Response shape unverified. | Firmware |
+
+A contributor verified ripple selection, upload, replacement, and deletion on a 28.5-inch frame running firmware 0.3.1. [Frame test report](https://github.com/balloobbot/bloomin8-home-assistant/pull/2)
 
 The firmware route table also registers `OPTIONS` for 25 paths. An `OPTIONS` request answered in the live test. Per-path response headers were not recorded.
