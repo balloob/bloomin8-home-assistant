@@ -706,20 +706,7 @@ class EinkCanvasApiClient:
                     _LOGGER.error("Clear screen failed with status %s", response.status)
                     return False
         except (aiohttp.ClientError, asyncio.TimeoutError, ConnectionError) as err:
-            # The device may still process the request even if the response is broken
-            # or arrives too late. Treat as a warning and try a quick ping.
-            _LOGGER.warning(
-                "Clear screen did not return a valid response (host=%s, has_mac=%s): %s. "
-                "Command may have been processed by the device",
-                self._host,
-                bool(self._mac_address),
-                err,
-            )
-            _LOGGER.debug("Clear screen error details", exc_info=err)
-
-            # If the device is reachable right after, assume it likely processed it.
-            if await self.async_is_reachable():
-                return True
+            _LOGGER.warning("The frame did not confirm the clear screen command: %s", err)
             return False
         except Exception as err:
             _LOGGER.exception(

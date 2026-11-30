@@ -322,12 +322,12 @@ class FrameLibrary:
             results = await self._api.upload_images_multi(images, gallery=gallery, override=override)
             if results is None:
                 return False
-            confirmed = 0
+            confirmed: set[str] = set()
             for result in results:
                 if not isinstance(result, dict) or result.get("status") != "uploaded":
                     continue
                 path = result.get("path")
-                if not isinstance(path, str):
+                if not isinstance(path, str) or path in confirmed:
                     continue
                 parts = path.split("/")
                 if len(parts) != 4 or parts[:2] != ["", "gallerys"] or not all(map(is_path_segment, parts[2:])):
@@ -343,13 +343,13 @@ class FrameLibrary:
                     await self._async_cache_preview(path, entry, raw=matches[0])
                 elif size is not None and len(candidates) == 1:
                     await self._async_cache_preview(path, entry, raw=candidates[0][1])
-                confirmed += 1
+                confirmed.add(path)
             if confirmed:
                 try:
                     await self._async_save()
                 except OSError:
                     _LOGGER.warning("Could not save the library after batch upload to %s", gallery)
-            return confirmed == len(images)
+            return len(confirmed) == len(images) == len(results)
 
     async def async_remove(self) -> None:
         async with self._lock:

@@ -29,6 +29,15 @@ class FrameLibraryTests(IsolatedAsyncioTestCase):
         self.on_change = Mock()
         self.cache = library.FrameLibrary(self.hass, self.api, "frame", on_change=self.on_change)
 
+    async def test_batch_requires_one_confirmed_path_per_photo(self):
+        first = {"path": "/gallerys/travel/a.jpg", "status": "uploaded"}
+        second = {"path": "/gallerys/travel/b.jpg", "status": "uploaded"}
+        files = [("a.jpg", b"a"), ("b.jpg", b"b")]
+        for results in ([first, first], [first, second, {"status": "failed"}]):
+            self.api.upload_images_multi.return_value = results
+            with patch.object(self.cache, "_async_cache_preview", new_callable=AsyncMock):
+                self.assertFalse(await self.cache.async_upload_images_multi(files, gallery="travel", override=False))
+
     async def test_batch_upload_caches_confirmed_files_from_outgoing_bytes(self):
         photo = BytesIO()
         Image.new("RGB", (35, 20), "green").save(photo, "JPEG")

@@ -317,9 +317,8 @@ class FrameHttpTests(IsolatedAsyncioTestCase):
 
         self.api.async_ensure_awake = AsyncMock(return_value=True)
         with patch.object(self.session, "post", side_effect=ClientConnectionError()):
-            for online in (True, False):
-                self.api.async_is_reachable.return_value = online
-                self.assertEqual(await self.api.clear_screen(), online)
+            self.assertFalse(await self.api.clear_screen())
+            self.api.async_is_reachable.assert_not_awaited()
         self.api.whistle = AsyncMock(return_value=False)
         await self.api.async_keep_alive_for_sync()
         self.api.whistle.assert_awaited_once()
