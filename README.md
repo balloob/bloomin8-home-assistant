@@ -2,7 +2,7 @@
 
 # BLOOMIN8 E-Ink Canvas for Home Assistant (community fork)
 
-Control your BLOOMIN8 frame over your local network with this fork of the [official integration](https://github.com/ARPOBOT-BLOOMIN8/eink_canvas_home_assistant_component). Use the included entities and actions to change what's shown on your frame via dashboards and automations. The built-in frame management interface allows uploading photos and creation of local playlists.
+Control your BLOOMIN8 frame over your local network with this fork of the [official integration](https://github.com/ARPOBOT-BLOOMIN8/eink_canvas_home_assistant_component). Use the included entities and actions to change what's shown on your frame via dashboards and automations. The built-in frame management interface allows uploading photos, creating local playlists and installing community ripple effects.
 
 This integration uses Bluetooth to discover, set up and wake up your frame. To configure Bluetooth in Home Assistant, you will need a Bluetooth proxy like the [Home Assistant Connect AUX-2](https://www.home-assistant.io/connect/aux-2/) or [make your own](https://esphome.io/projects/?type=bluetooth).
 
