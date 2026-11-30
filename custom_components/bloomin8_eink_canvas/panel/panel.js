@@ -1165,7 +1165,6 @@ class Bloomin8LibraryPanel extends LitElement {
                   <input type="radio" name="ripple" .checked=${this._rippleChoice === name} ?disabled=${this._busy}
                     @change=${() => { this._rippleChoice = name; }}>
                   ${name ?? "Off"}
-                  ${name === state.current ? html`<span class="playback-badge">Active</span>` : nothing}
                 </label>
                 ${name && !builtin ? html`
                   <button type="button" class="button button-icon button-ghost ripple-delete" aria-label=${`Delete ${name}`}
