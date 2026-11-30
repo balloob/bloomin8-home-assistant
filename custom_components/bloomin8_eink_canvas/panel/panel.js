@@ -62,7 +62,6 @@ class Bloomin8LibraryPanel extends LitElement {
     _gallery: { state: true },
     _ripples: { state: true },
     _ripplePreview: { state: true },
-    _ripplePreviewFailed: { state: true },
     _rippleChoice: { state: true },
     _managedGallery: { state: true },
     _libraryImages: { state: true },
@@ -129,6 +128,7 @@ class Bloomin8LibraryPanel extends LitElement {
   }
 
   disconnectedCallback() {
+    this._closeRipplePreview();
     this._navigationWindow.removeEventListener("popstate", this._onPopState);
     clearTimeout(this._noticeTimeout);
     this._notice = "";
@@ -225,6 +225,7 @@ class Bloomin8LibraryPanel extends LitElement {
   _backFromSection() {
     if (this._busy) return;
     if (this._section === "ripples") {
+      this._closeRipplePreview();
       this._section = undefined;
       this._error = "";
       this.updateComplete.then(() => this.renderRoot.querySelector(".library-actions summary")?.focus());
@@ -976,7 +977,6 @@ class Bloomin8LibraryPanel extends LitElement {
                   <button type="button" class="button button-ghost" ?disabled=${this._busy} @click=${(event) => {
                     event.currentTarget.closest("details").open = false;
                     this._ripples = undefined;
-                    this._ripplePreview = undefined;
                     this._openSection("ripples");
                     this.updateComplete.then(() => this.renderRoot.querySelector("#ripple-title")?.focus());
                     this._changeRipple("list");
@@ -1152,24 +1152,54 @@ class Bloomin8LibraryPanel extends LitElement {
     }, this.renderRoot.getElementById("add-ripple"));
   }
 
-  _ripplePreviewButton(key, title) {
-    const open = this._ripplePreview === key;
-    return html`<button type="button" class="button" aria-expanded=${String(open)}
-      aria-label=${`${open ? "Hide" : "Show"} preview for ${title}`}
-      @click=${() => {
-        this._ripplePreview = open ? undefined : key;
-        this._ripplePreviewFailed = false;
-      }}>${open ? "Hide preview" : "Preview"}</button>`;
+  _closeRipplePreview() {
+    if (this._ripplePreview?.url) URL.revokeObjectURL(this._ripplePreview.url);
+    this._ripplePreview = undefined;
   }
 
-  _renderRipplePreview(key, preset) {
-    if (this._ripplePreview !== key) return nothing;
+  async _toggleRipplePreview(key, preset) {
+    const wasOpen = this._ripplePreview?.key === key;
+    this._closeRipplePreview();
+    if (wasOpen) return;
+    const preview = { key, loading: Boolean(preset) };
+    this._ripplePreview = preview;
+    if (!preset) return;
+
+    const asset = new URL(`./ripple-previews/${encodeURIComponent(preset)}.webp`, import.meta.url);
+    asset.search = new URL(import.meta.url).search;
+    try {
+      const response = await fetch(asset, { cache: "force-cache" });
+      if (!response.ok) throw new Error("Preview unavailable");
+      const blob = await response.blob();
+      if (this._ripplePreview === preview) {
+        // A fresh image URL starts a new animation timeline with the cached bytes.
+        this._ripplePreview = { key, url: URL.createObjectURL(blob) };
+      }
+    } catch {
+      if (this._ripplePreview === preview) this._ripplePreview = { key };
+    }
+  }
+
+  _ripplePreviewButton(key, title, preset) {
+    const open = this._ripplePreview?.key === key;
+    return html`<button type="button" class="button" aria-expanded=${String(open)}
+      aria-label=${`${open ? "Hide" : "Show"} preview for ${title}`}
+      @click=${() => this._toggleRipplePreview(key, preset)}>${open ? "Hide preview" : "Preview"}</button>`;
+  }
+
+  _renderRipplePreview(key, title) {
+    const preview = this._ripplePreview;
+    if (preview?.key !== key) return nothing;
     return html`<div class="ripple-preview">
-      ${preset && !this._ripplePreviewFailed
-        ? html`<img src=${new URL(`./ripple-previews/${encodeURIComponent(preset)}.webp`, import.meta.url).href}
-            alt=${`${preset.replaceAll("_", " ")} ripple animation`}
-            @error=${() => { if (this._ripplePreview === key) this._ripplePreviewFailed = true; }}>`
-        : html`<p role="status">No preview available.</p>`}
+      ${preview.url
+        ? html`<img src=${preview.url} alt=${`${title} ripple animation`}
+            @error=${() => {
+              if (this._ripplePreview === preview) {
+                URL.revokeObjectURL(preview.url);
+                this._ripplePreview = { key };
+              }
+            }}>`
+        : html`<p role="status">${preview.loading ? "Loading preview…" : "No preview available."}</p>`}
     </div>`;
   }
 
@@ -1210,7 +1240,7 @@ class Bloomin8LibraryPanel extends LitElement {
                         ${author ? html`<small>by ${author}${preset && catalog.untested ? " · Untested" : ""}</small>` : nothing}
                       </span>
                     </label>
-                    ${name ? this._ripplePreviewButton(key, title) : nothing}
+                    ${name ? this._ripplePreviewButton(key, title, preset) : nothing}
                     ${name && !builtin && removable !== false ? html`
                       <button type="button" class="button button-icon button-ghost ripple-delete" aria-label=${`Delete ${name}`}
                         title=${`Delete ${name}`} ?disabled=${this._busy}
@@ -1221,7 +1251,7 @@ class Bloomin8LibraryPanel extends LitElement {
                         </svg>
                       </button>` : nothing}
                   </div>
-                  ${this._renderRipplePreview(key, preset)}
+                  ${this._renderRipplePreview(key, title)}
                 </div>`;
               })}
             </div>
@@ -1244,12 +1274,12 @@ class Bloomin8LibraryPanel extends LitElement {
                   return html`<div class="ripple-item">
                     <div class="ripple-row">
                       <span class="ripple-caption">${label}<small>by ${catalog.author}</small></span>
-                      ${this._ripplePreviewButton(key, label)}
+                      ${this._ripplePreviewButton(key, label, title)}
                       <button type="button" class="button" ?disabled=${this._busy || installed}
                         aria-label=${`${installed ? "Installed" : "Install"} ${label}`}
                         @click=${(event) => this._changeRipple("install", id, event.currentTarget)}>${installed ? "Installed" : "Install"}</button>
                     </div>
-                    ${this._renderRipplePreview(key, title)}
+                    ${this._renderRipplePreview(key, label)}
                   </div>`;
                 })}
               </div>` : nothing}

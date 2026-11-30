@@ -2,6 +2,7 @@ import gzip
 import json
 from inspect import unwrap
 from io import BytesIO
+from pathlib import Path
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -56,6 +57,13 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
             panel._ws_ripples(self.hass, self.connection, msg)
         with self.assertRaises(panel.vol.Invalid):
             panel._ws_ripples._ws_schema(msg | {"action": {"operation": "delete", "name": "../x"}})
+
+    def test_community_ripple_previews_loop(self):
+        previews = Path(panel.__file__).parent / "panel" / "ripple-previews"
+        for name in panel._RIPPLE_PRESETS.values():
+            with self.subTest(name=name), Image.open(previews / f"{name}.webp") as image:
+                self.assertTrue(image.is_animated)
+                self.assertEqual(image.info["loop"], 0)
 
     async def test_install_bundled_presets_for_the_selected_screen(self):
         self.hass.async_add_executor_job = AsyncMock(side_effect=lambda func, *args: func(*args))
