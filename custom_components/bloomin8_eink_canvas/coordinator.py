@@ -53,6 +53,10 @@ _CACHE_FIELDS = {
 }
 
 
+def _playlist_paths(playlist: dict[str, Any]) -> list[str | None]:
+    return [item.get("name") if isinstance(item, dict) else None for item in playlist.get("list", [])]
+
+
 class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | None]):
     """Coordinator that manages device info snapshots (no polling).
 
@@ -86,6 +90,7 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
         self._playlists_last_attempt = 0.0
         self._playlists_updated_at = 0.0
         self._playlist_lock = asyncio.Lock()
+        self._playlist_to_reload: str | None = None
 
         self._playlist_index = -1
         self._playlist_deadline = 0
@@ -152,6 +157,7 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
                 except (ValueError, TypeError):
                     pass
             # Restoring playback must preserve the last frame contact time.
+            self._playlist_to_reload = cached.pop("_playlist_to_reload", None)
             self._playlist_index = cached.pop("_playlist_index", -1)
             self._playlist_deadline = cached.pop("_playlist_deadline", 0)
             self._deadline_known = cached.pop("_deadline_known", False)
@@ -167,6 +173,7 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
         cached = {
             **{key: value for key, value in (self.data or {}).items() if key in _CACHE_FIELDS},
             "_next_pull_wake": self._next_wake,
+            "_playlist_to_reload": self._playlist_to_reload,
             "_playlist_index": self._playlist_index,
             "_playlist_deadline": self._playlist_deadline,
             "_deadline_known": self._deadline_known,
@@ -314,6 +321,13 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
         name = playlist["name"]
         if self._playlists is not None:
             self._playlists[name] = {"name": name}
+        info = self.data or {}
+        if (
+            info.get("play_type") in (2, "2") and info.get("playlist") == name
+            and _playlist_paths(self.cached_playlist(name) or {}) != _playlist_paths(playlist)
+        ):
+            # The frame can keep using its in-memory order after it saves the edited list.
+            self._playlist_to_reload = name
         self._playlist_details[name] = playlist
         self._restart_playlist_clock(name)
         self._store.async_delay_save(self._cache_contents, 1)
@@ -374,9 +388,11 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
         if self._shutdown_requested or info.get("play_type") not in (2, "2"):
             return
         name = info.get("playlist")
+        if self._playlist_to_reload and name == self._playlist_to_reload:
+            return
         playlist = self.cached_playlist(name) or {}
         items = playlist.get("list", [])
-        paths = [row.get("name") if isinstance(row, dict) else None for row in items]
+        paths = _playlist_paths(playlist)
         path = info.get("image")
         if not path or path not in paths:
             return
@@ -459,11 +475,26 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
         async with self._playlist_lock:
             if not await self._api.show_playlist(name):
                 return False
+            self._playlist_to_reload = None
             await self._publish_playback(name, 0)
             return True
 
     async def async_next_photo(self) -> bool:
         async with self._playlist_lock:
+            if self._playlist_to_reload:
+                # A timer may have changed the displayed photo since the edit.
+                current = await self._api.get_device_info(wake=True)
+                if not current:
+                    return False
+                self.async_set_updated_data(current)
+                if (edited := self._playlist_to_reload) is not None:
+                    paths = await self._async_playback_paths(edited, wake=False)
+                    path = current.get("image")
+                    target = (paths.index(path) + 1) % len(paths) if path in paths else 0
+                    if not paths or not (target_path := paths[target]):
+                        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="invalid_playlist")
+                    await self._async_play_from_position(edited, target, target_path)
+                    return True
             if not await self._api.show_next():
                 return False
             info = self.data or {}
@@ -484,52 +515,59 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
             await self._publish_playback(name, index)
             return True
 
-    async def async_play_from_photo(self, name: str, index: int, path: str) -> None:
-        async with self._playlist_lock:
-            playlist = self.cached_playlist(name)
-            if playlist is None:
-                playlist = await self._api.get_playlist(name)
-                if playlist is not None:
-                    self._playlist_details[name] = playlist
+    async def _async_playback_paths(self, name: str, *, wake: bool) -> list[str | None]:
+        playlist = self.cached_playlist(name)
+        if playlist is None:
+            playlist = await self._api.get_playlist(name, wake=wake)
             if playlist is None:
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="read_playlist_failed")
-            paths = [item.get("name") if isinstance(item, dict) else None for item in playlist.get("list", [])]
+            self._playlist_details[name] = playlist
+        return _playlist_paths(playlist)
+
+    async def async_play_from_photo(self, name: str, index: int, path: str) -> None:
+        async with self._playlist_lock:
+            paths = await self._async_playback_paths(name, wake=True)
             if not 0 <= index < len(paths) or paths[index] != path:
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="playlist_changed")
 
-            # Firmware 0.3.1 starts at list[0] even when /show includes an image path.
-            for position in range(index + 1):
-                if position == 0:
-                    accepted = await self._api.show_playlist(name)
-                else:
-                    accepted = await self._api.show_next()
-                if not accepted:
-                    break
+            await self._async_play_from_position(name, index, path)
 
-            info = await self._api.get_device_info(wake=False)
-            if info:
-                self._stop_playlist_clock()
-                confirmed = accepted and info.get("playlist") == name and info.get("image") == path
-                self._track_playlist(info, index=index if confirmed else None)
-                self.async_set_updated_data(info)
+    async def _async_play_from_position(self, name: str, index: int, path: str) -> None:
+        # Firmware 0.3.1 starts at list[0] even when /show includes an image path.
+        for position in range(index + 1):
+            if position == 0:
+                accepted = await self._api.show_playlist(name)
             else:
-                self._stop_playlist_clock()
-                self._store.async_delay_save(self._cache_contents, 1)
+                accepted = await self._api.show_next()
             if not accepted:
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN, translation_key="play_position",
-                    translation_placeholders={"position": str(position + 1)},
-                )
-            if (
-                not info
-                or info.get("play_type") not in (2, "2")
-                or info.get("playlist") != name
-                or info.get("image") != path
-            ):
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN, translation_key="confirm_position",
-                    translation_placeholders={"position": str(index + 1)},
-                )
+                break
+
+        info = await self._api.get_device_info(wake=False)
+        if info:
+            self._stop_playlist_clock()
+            confirmed = accepted and info.get("playlist") == name and info.get("image") == path
+            if confirmed:
+                self._playlist_to_reload = None
+            self._track_playlist(info, index=index if confirmed else None)
+            self.async_set_updated_data(info)
+        else:
+            self._stop_playlist_clock()
+            self._store.async_delay_save(self._cache_contents, 1)
+        if not accepted:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="play_position",
+                translation_placeholders={"position": str(position + 1)},
+            )
+        if (
+            not info
+            or info.get("play_type") not in (2, "2")
+            or info.get("playlist") != name
+            or info.get("image") != path
+        ):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="confirm_position",
+                translation_placeholders={"position": str(index + 1)},
+            )
 
     async def async_delete_playlist(self, name: str) -> bool:
         async with self._playlist_lock:
@@ -542,6 +580,8 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
         if self._playlists is not None:
             self._playlists.pop(name, None)
         self._playlist_details.pop(name, None)
+        if self._playlist_to_reload == name:
+            self._playlist_to_reload = None
         self._restart_playlist_clock(name)
         self._store.async_delay_save(self._cache_contents, 1)
 
@@ -549,6 +589,8 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
         self.last_contact_success = data is not None
         if data is not None:
             self._last_successful_update = dt_util.utcnow()
+            if data.get("playlist") != self._playlist_to_reload or data.get("play_type") not in (2, "2"):
+                self._playlist_to_reload = None
         super().async_set_updated_data(data)
         self._store.async_delay_save(self._cache_contents, 1)
 

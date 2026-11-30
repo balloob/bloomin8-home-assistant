@@ -644,9 +644,7 @@ class Bloomin8LibraryPanel extends LitElement {
       this._playlist = { ...playlist, list: playlist.list.map((item, index) => ({ ...items[index], ...item })) };
       this._closeDraft();
       await this._loadPlaylists();
-      this._notice = name === this._activePlaylist
-        ? "Playlist saved. Press Play to restart it with your changes."
-        : "Playlist saved.";
+      this._notice = "Playlist saved.";
     }, event.submitter);
   }
 

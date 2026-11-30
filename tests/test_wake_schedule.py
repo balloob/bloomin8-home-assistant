@@ -28,7 +28,7 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
             await coord.async_play_from_photo("All", 2, a)
             publish.assert_called_once_with(info)
         self.assertEqual(coord._api.method_calls, [
-            call.get_playlist("All"), call.show_playlist("All"), call.show_next(),
+            call.get_playlist("All", wake=True), call.show_playlist("All"), call.show_next(),
             call.show_next(), call.get_device_info(wake=False),
         ])
         with self.assertRaises(module.HomeAssistantError) as raised:
@@ -84,6 +84,79 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
             self.assertEqual(restored._playlist_deadline, 1000 + 24 * 60 * 60 + 60)
             restored._api.get_device_info.assert_not_called()
         self.assertEqual(coord._api.method_calls, [call.show_playlist("All"), call.show_next()])
+
+    async def test_next_reloads_saved_order_once_after_restart(self):
+        coord = self._coordinator()
+        info = {"play_type": 2, "playlist": "All", "image": "a"}
+        coord.data = info
+
+        def playlist(order):
+            return {"name": "All", "list": [{"name": path, "duration": 10800} for path in order]}
+
+        coord._playlist_details["All"] = playlist("acb")
+        await coord.async_save_playlist(playlist("abc"), original_name="All")
+        coord._api.show_playlist.assert_not_awaited()
+
+        restored = self._coordinator()
+        restored._store.async_load.return_value = coord._cache_contents()
+        await restored.async_load_cached_data()
+        self.assertIsNone(restored._cancel_advance)
+        restored._api.get_device_info.side_effect = [None, info, {**info, "image": "b"}]
+        self.assertFalse(await restored.async_next_photo())
+        with patch.object(module, "async_track_point_in_utc_time"):
+            self.assertTrue(await restored.async_next_photo())
+            self.assertEqual(restored.data["image"], "b")
+            self.assertTrue(await restored.async_next_photo())
+            self.assertEqual(restored.data["image"], "c")
+        self.assertEqual(restored._api.method_calls, [
+            call.get_device_info(wake=True), call.get_device_info(wake=True),
+            call.show_playlist("All"), call.show_next(), call.get_device_info(wake=False), call.show_next(),
+        ])
+
+    async def test_edited_playlist_next_uses_frame_photo_and_wraps_or_restarts(self):
+        for displayed, target, advances in (("b", "c", 2), ("c", "a", 0), ("removed", "a", 0)):
+            with self.subTest(displayed=displayed):
+                coord = self._coordinator()
+                info = {"play_type": 2, "playlist": "All", "image": "a"}
+                coord.data = info
+                coord._playlist_to_reload = "All"
+                coord._api.get_playlist.return_value = {"list": [{"name": path} for path in "abc"]}
+                coord._api.get_device_info.side_effect = [{**info, "image": displayed}, {**info, "image": target}]
+                self.assertTrue(await coord.async_next_photo())
+                self.assertEqual(coord.data["image"], target)
+                self.assertEqual(coord._api.show_next.await_count, advances)
+                coord._api.get_playlist.assert_awaited_once_with("All", wake=False)
+
+    async def test_edited_playlist_retries_after_frame_rejects_restart(self):
+        coord = self._coordinator()
+        coord.data = {"play_type": 2, "playlist": "All", "image": "b"}
+        coord._api.get_device_info.return_value = coord.data
+        coord._playlist_to_reload = "All"
+        coord._api.get_playlist.return_value = {"list": [{"name": "a"}, {"name": "b"}]}
+        coord._api.show_playlist.return_value = False
+        with self.assertRaises(HomeAssistantError) as raised:
+            await coord.async_next_photo()
+        self.assertEqual(raised.exception.translation_key, "play_position")
+        self.assertEqual(coord._cache_contents()["_playlist_to_reload"], "All")
+        coord._api.show_next.assert_not_awaited()
+
+    async def test_edited_playlist_next_respects_explicit_play_and_frame_mode(self):
+        coord = self._coordinator()
+        coord.data = {"play_type": 2, "playlist": "All", "image": "a"}
+        coord._playlist_details["All"] = {"name": "All", "list": [{"name": "a"}]}
+        await coord.async_put_playlist(coord._playlist_details["All"])
+        self.assertIsNone(coord._playlist_to_reload)
+        await coord.async_put_playlist({"name": "All", "list": [{"name": "b"}, {"name": "a"}]})
+        self.assertEqual(coord._playlist_to_reload, "All")
+        self.assertTrue(await coord.async_start_playlist("All"))
+        self.assertIsNone(coord._playlist_to_reload)
+        await coord.async_put_playlist({"name": "All", "list": [{"name": "a"}]})
+        current = {"play_type": 1, "image": "gallery-photo"}
+        coord._api.get_device_info.return_value = current
+        self.assertTrue(await coord.async_next_photo())
+        self.assertIsNone(coord._playlist_to_reload)
+        coord._api.show_playlist.assert_awaited_once_with("All")
+        coord._api.show_next.assert_awaited_once()
 
     async def test_legacy_cache_starts_full_interval_then_reconciles_frame_report(self):
         coord = self._coordinator()

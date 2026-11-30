@@ -105,7 +105,7 @@ BLOOMIN8 uses Home Assistant’s file and URL allowlists when it reads an image,
 | Upload dithered image data | Supply a `filename` and base64 `dithered_image_data` prepared for the target frame. |
 | Delete image | Supply the `filename` and optionally the `gallery`. |
 
-If you reorder the active playlist, press **Play** to restart it with the saved order. On the 28.5-inch frame with firmware 0.3.1, **Next photo** can keep using the old order until playback restarts. You can browse and edit the playlist while **Next photo** runs.
+After you reorder the active playlist, **Next photo** reloads the saved order and advances from the photo on the frame. If you removed that photo, playback starts at the first photo. The frame can display intermediate photos while it advances. You can browse and edit the playlist while **Next photo** runs.
 
 To start a saved playlist from a dashboard or automation, target the frame’s media player:
 

@@ -10,6 +10,7 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 - Upload and delete actions require an administrator and a frame target. Image files and URLs use Home Assistant’s allowlists, including sources resolved by the media picker. Wi-Fi setup identifies the Bluetooth recipient, and the integration verifies the frame before accepting a changed IP address.
 
 ### Playlist editor
+- After an active playlist is reordered, **Next photo** reloads the saved order once and plays the successor of the displayed photo.
 - Open the editor or browse photos while **Next photo** runs. The Next button shows progress and prevents a second advance.
 - Save updates the playlist when you change its name. Use **Duplicate playlist** in the view menu to create a separate copy.
 - Editing keeps the playlist title, active photo, and grid in place. Edit the underlined title to name the playlist. Tap the timing below it to edit playback settings. Use **+** to add photos and **−** to select photos to remove.
