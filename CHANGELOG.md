@@ -18,7 +18,7 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 - Sleep and post-action status checks use Wi-Fi only. Concurrent first opens share the library index. Automatic playlist refresh attempts run at most once per day. Background preview work contacts the frame only when previews are missing.
 
 ### Playlists
-- Update dashboard artwork and the Library photo from the cached playlist as it advances. Home Assistant restores the timer after a restart.
+- Update dashboard artwork and the Library photo from the cached playlist as it advances. Home Assistant restores the timer after a restart. The Library marks the photo selected by the timer as **Active**.
 - Select a photo inside a media-browser playlist to start playback at that position and continue through the playlist.
 - Add a photo to a local playlist from its Library or playlist preview. Time-of-day playlists ask when to show it.
 

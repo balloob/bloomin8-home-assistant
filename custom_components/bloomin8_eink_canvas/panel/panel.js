@@ -1372,7 +1372,7 @@ class Bloomin8LibraryPanel extends LitElement {
           const selected = mode === "delete" && this._selectedImages.has(image.path);
           return html`
             <article class=${selected ? "image selected" : "image"}>
-              ${image.path && image.path === this._currentPhoto ? html`<span class="playback-badge" title="Current playlist photo">${this._estimatedPhoto ? "Expected on frame" : "Now showing"}</span>` : nothing}
+              ${image.path && image.path === this._currentPhoto ? html`<span class="playback-badge" title="Current playlist photo">${this._estimatedPhoto ? "Active" : "Now showing"}</span>` : nothing}
               ${mode === "delete" || picked ? html`
                 <label class="thumbnail selectable ${picked ? "photo-choice" : ""}">
                   ${this._thumbnail(image)}
