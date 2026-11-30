@@ -1265,7 +1265,7 @@ class Bloomin8LibraryPanel extends LitElement {
             </div>
             ${catalog ? html`
               ${catalog.untested ? html`<p>Untested on the 10″ Canvas.
-                <a href="https://github.com/balloobbot/bloomin8-home-assistant/issues/4" target="_blank" rel="noopener noreferrer">Report your results ↗</a></p>` : nothing}
+                <a href="https://github.com/balloob/bloomin8-home-assistant/issues/4" target="_blank" rel="noopener noreferrer">Report your results ↗</a></p>` : nothing}
               <div class="ripple-list">
                 ${Object.entries(catalog.names).map(([id, title]) => {
                   const installed = options.some(({ name }) => name === id);

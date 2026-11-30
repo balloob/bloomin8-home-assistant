@@ -117,6 +117,6 @@ For the complete settings fields, timestamp formats, and server callbacks, see t
 | `POST /ripple/update` | Multipart display-controller update, field `update` | Updates the display controller firmware. Response shape unverified. | Firmware |
 | `POST /waveform/update` | Display waveform data. Request fields unverified. | Writes the waveform partition. Response shape unverified. | Firmware |
 
-A contributor verified ripple selection, upload, replacement, and deletion on a 28.5-inch frame running firmware 0.3.1. [Frame test report](https://github.com/balloobbot/bloomin8-home-assistant/pull/2)
+A contributor verified ripple selection, upload, replacement, and deletion on a 28.5-inch frame running firmware 0.3.1. [Frame test report](https://github.com/balloob/bloomin8-home-assistant/pull/2)
 
 The firmware route table also registers `OPTIONS` for 25 paths. An `OPTIONS` request answered in the live test. Per-path response headers were not recorded.
