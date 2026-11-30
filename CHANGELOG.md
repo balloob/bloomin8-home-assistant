@@ -7,6 +7,9 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 
 ## [Unreleased]
 
+### Wi-Fi setup
+- Wi-Fi onboarding turns off scheduled upstream image pulls on the frame.
+
 ### Image actions and frame entities
 - Image actions stay registered when a frame unloads and report failed or partial uploads to automations. Frame entity names, icons, and action errors use Home Assistant translations.
 - New entries leave the last-update, network-name, and screen-resolution sensors disabled by default. Enable them on the device page when needed.

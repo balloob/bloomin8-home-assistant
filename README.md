@@ -66,7 +66,7 @@ Use the Marketplace badge above to download the integration. Restart Home Assist
 | Setup field | What to enter |
 | --- | --- |
 | Frame or IP address | Select the frame in range of a connectable Bluetooth proxy, or enter the awake frame’s local IP address. |
-| Network name and password | For a new frame, select its Wi-Fi network or enter a hidden SSID. Home Assistant sends the credentials to the frame over Bluetooth. |
+| Network name and password | For a new frame, select its Wi-Fi network or enter a hidden SSID. Home Assistant sends the credentials over Bluetooth. After the frame joins Wi-Fi, Home Assistant turns off scheduled upstream image pulls. |
 | Device name | Optional. Leave it blank to keep the existing name. |
 | Wake and sleep sounds | If the buzzer is enabled, choose whether to turn it off. |
 

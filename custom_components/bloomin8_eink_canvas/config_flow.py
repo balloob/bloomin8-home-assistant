@@ -241,12 +241,7 @@ class EinkDisplayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             result = await async_ble_wake(self.hass, self._ble_address, scan_wifi=True)
             strongest_first = sorted(result.networks or [], key=lambda item: item[1], reverse=True)
             self._wifi_networks = list(dict.fromkeys(name for name, _ in strongest_first if name))
-        conditional = getattr(data_entry_flow, "Required", None)
         suggested = {}
-        if self._reported_ssid:
-            suggested["ssid"] = self._reported_ssid
-            if conditional and self._wifi_networks and self._reported_ssid not in self._wifi_networks:
-                suggested.update(ssid=MANUAL_NETWORK, manual_ssid=self._reported_ssid)
         if user_input is not None:
             suggested = {key: value for key, value in user_input.items() if key != "password"}
             ssid = user_input["manual_ssid"] if user_input["ssid"] == MANUAL_NETWORK else user_input["ssid"]
@@ -268,6 +263,14 @@ class EinkDisplayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     frame.name = name
                     return await self._finish(frame, wifi_provisioned=True)
                 errors["base"] = "name_update_failed"
+        return self._show_wifi_form(errors, suggested)
+
+    def _show_wifi_form(self, errors: dict[str, str], suggested: dict[str, Any]) -> ConfigFlowResult:
+        conditional = getattr(data_entry_flow, "Required", None)
+        if "ssid" not in suggested and self._reported_ssid:
+            suggested["ssid"] = self._reported_ssid
+            if conditional and self._wifi_networks and self._reported_ssid not in self._wifi_networks:
+                suggested.update(ssid=MANUAL_NETWORK, manual_ssid=self._reported_ssid)
         fields: dict[Any, Any] = {vol.Optional(CONF_NAME): str}
         if self._wifi_networks:
             options = [selector.SelectOptionDict(value=name, label=name) for name in self._wifi_networks]
@@ -340,6 +343,12 @@ class EinkDisplayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return self.async_update_reload_and_abort(
                 entry, unique_id=frame.bt_mac_norm, title=title, data_updates=data
             )
+        if wifi_provisioned and buzzer_action is None:
+            api = EinkCanvasApiClient(self.hass, frame.host)
+            if not await api.async_disable_upstream_pull():
+                self._joined_host = frame.host
+                self._reported_ssid = frame.ssid
+                return self._show_wifi_form({"base": "disable_pull_failed"}, {CONF_NAME: frame.name})
         if frame.beep_on and buzzer_action is None:
             self._pending_buzzer = (frame, wifi_provisioned)
             return await self.async_step_buzzer()

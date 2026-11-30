@@ -34,6 +34,7 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
         self.enterContext(
             patch.object(flow, "EinkCanvasApiClient", return_value=Mock(get_device_info=self.read))
         )
+        self.disable_pull = flow.EinkCanvasApiClient.return_value.async_disable_upstream_pull = AsyncMock(return_value=True)
         self.wake = self.enterContext(patch.object(flow, "async_ble_wake"))
 
         self.wake.return_value.ip_address = HOST
@@ -207,6 +208,32 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
         result = await self.flow.async_step_recovery({"action": "retry"})
         self.assertEqual(result["data"]["host"], HOST)
 
+    async def test_wifi_setup_retries_upstream_setting_without_rejoining(self):
+        self.flow._ble_address = MAC
+        self.flow._wifi_networks = ["Home"]
+        self.read.return_value = INFO | {"sta_ssid": "Home"}
+        self.disable_pull.side_effect = [False, True]
+        result = await self.flow.async_step_wifi({"ssid": "Home", "password": "test-only"})
+        self.assertEqual(result["step_id"], "wifi")
+        self.assertEqual(result["errors"], {"base": "disable_pull_failed"})
+        self.wake.reset_mock()
+        result = await self.flow.async_step_wifi({"ssid": "Home"})
+        self.assertEqual(result["type"], "create_entry")
+        self.assertEqual(self.disable_pull.await_count, 2)
+        self.wake.assert_not_awaited()
+
+    async def test_upstream_setting_only_applies_to_newly_provisioned_frames(self):
+        result = await self.flow.async_step_manual({"host": HOST})
+        self.assertEqual(result["type"], "create_entry")
+        self.disable_pull.assert_not_awaited()
+        self.flow._ble_address = MAC
+        self.flow._wifi_networks = []
+        self.read.return_value = INFO | {"sta_ssid": "Home"}
+        self.flow.async_set_unique_id.return_value = Mock()
+        result = await self.flow.async_step_wifi({"ssid": "Home"})
+        self.assertEqual(result["reason"], "already_configured")
+        self.disable_pull.assert_not_awaited()
+
     async def test_wifi_setup_verifies_network_and_discards_credentials(self):
         self.flow._ble_address = MAC
         self.flow._record_connection(MAC)
@@ -238,6 +265,7 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
         self.assertEqual(result["step_id"], "buzzer")
         install_ripple.assert_not_awaited()
         result = await self.flow.async_step_buzzer({"action": "keep_enabled"})
+        self.disable_pull.assert_awaited_once_with()
         self.assertEqual(rename.await_count, 2)
         ensure_awake.assert_awaited_once_with()
         install_ripple.assert_awaited_once_with("EL285TW2")

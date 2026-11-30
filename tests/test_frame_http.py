@@ -58,6 +58,15 @@ class FrameHttpTests(IsolatedAsyncioTestCase):
             with self.subTest(closed=action.__name__):
                 self.assertFalse(await action(*args))
 
+    async def test_disabling_upstream_pull_changes_only_the_enable_flag(self):
+        for self.status in (200, 307, 400):
+            self.assertEqual(await self.api.async_disable_upstream_pull(), self.status == 200)
+            method, path, query, body = self.requests[-1]
+            self.assertEqual((method, path, query), ("PUT", "/upstream/pull_settings", {}))
+            self.assertEqual(json.loads(body), {"upstream_on": False})
+        with patch.object(self.session, "put", side_effect=TimeoutError()):
+            self.assertFalse(await self.api.async_disable_upstream_pull())
+
     async def test_raw_upload(self):
         self.assertTrue(await self.api.upload_dithered_image_data(b"raw", "canvas.bin"))
         method, path, query, body = self.requests[-1]

@@ -477,6 +477,16 @@ class EinkCanvasApiClient:
         ) as response:
             yield response
 
+    async def async_disable_upstream_pull(self) -> bool:
+        try:
+            async with self._session.put(
+                f"http://{self._host}/upstream/pull_settings",
+                json={"upstream_on": False}, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=10),
+            ) as response:
+                return response.status == 200
+        except (aiohttp.ClientError, TimeoutError):
+            return False
+
     async def get_next_pull_wake(self) -> int | None:
         """Return the next scheduled pull epoch, zero if disabled, or None on failure."""
         try:

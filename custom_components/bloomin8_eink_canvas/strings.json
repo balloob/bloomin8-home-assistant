@@ -60,6 +60,7 @@
             "wrong_device": "This IP address belongs to a different frame.",
             "frame_unreachable": "Home Assistant connected to the frame over Bluetooth but could not reach it over Wi-Fi.",
             "wifi_join_failed": "Could not verify the frame on this Wi-Fi network. Check the credentials, proxy range, and network access from Home Assistant.",
+            "disable_pull_failed": "The frame joined Wi-Fi, but it did not confirm that scheduled upstream image pulls are off. Try again.",
             "buzzer_update_failed": "Could not turn off the buzzer. Try again or keep it on to finish setup.",
             "name_update_failed": "The frame joined the network, but Home Assistant could not save its name. Try again."
         },
