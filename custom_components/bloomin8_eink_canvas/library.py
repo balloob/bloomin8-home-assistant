@@ -133,7 +133,7 @@ class FrameLibrary:
             return False
         return True
 
-    async def _async_read_gallery(self, gallery: str) -> dict[str, dict[str, Any]]:
+    async def _async_read_gallery(self, gallery: str, *, verify_end: bool = False) -> dict[str, dict[str, Any]]:
         images = {}
         offset = 0
         cursor = None
@@ -145,27 +145,37 @@ class FrameLibrary:
             if page is None:
                 raise HomeAssistantError(
                     translation_domain=DOMAIN, translation_key="read_gallery",
-                    translation_placeholders={"gallery": str(gallery)},
+                    translation_placeholders={"gallery": gallery},
                 )
             rows = page["data"]
+            if any(not isinstance(row, dict) or not isinstance(row.get("name"), str) or not row["name"] for row in rows):
+                break
             for row in rows:
-                if isinstance(row, dict) and is_path_segment(name := row.get("name")):
+                if is_path_segment(name := row["name"]):
                     images[name] = {"size": row.get("size"), "time": row.get("time")}
             offset += len(rows)
             if "more" in page:
-                if not page["more"]:
+                if page["more"] in (False, 0):
+                    if verify_end and type(total := page.get("total")) is int and total > offset:
+                        break
                     return images
                 cursor = page.get("cursor_next")
                 if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
-                    raise HomeAssistantError(
-                        translation_domain=DOMAIN, translation_key="incomplete_gallery",
-                        translation_placeholders={"gallery": str(gallery)},
-                    )
+                    break
                 seen_cursors.add(cursor)
-            elif rows and offset < (page.get("total") or 0):
-                continue
+            elif type(total := page.get("total")) is int and total >= 0:
+                if offset >= total:
+                    return images
+                if not rows:
+                    break
+            elif verify_end:
+                break
             else:
                 return images
+        raise HomeAssistantError(
+            translation_domain=DOMAIN, translation_key="incomplete_gallery",
+            translation_placeholders={"gallery": gallery},
+        )
 
     async def _async_read_index(self) -> dict[str, dict[str, dict[str, Any]]]:
         galleries = await self._api.get_galleries(wake=False)
@@ -250,16 +260,23 @@ class FrameLibrary:
 
     async def async_create_gallery(self, name: str) -> bool:
         async with self._lock:
+            gallery = self._api._sanitize_gallery(name)
             if not await self._api.create_gallery(name):
-                return False
-            self.galleries.setdefault(self._api._sanitize_gallery(name), {})
+                galleries = await self._api.get_galleries(wake=False)
+                if galleries is None or not any(item["name"] == gallery for item in galleries):
+                    return False
+                if gallery not in self.galleries:
+                    self.galleries[gallery] = await self._async_read_gallery(gallery)
+            self.galleries.setdefault(gallery, {})
             await self._async_save()
             return True
 
     async def async_delete_gallery(self, name: str) -> bool:
         async with self._lock:
             if not await self._api.delete_gallery(name):
-                return False
+                galleries = await self._api.get_galleries(wake=False)
+                if galleries is None or any(gallery["name"].casefold() == name.casefold() for gallery in galleries):
+                    return False
             self.galleries.pop(name, None)
             self._gallery_titles.pop(name, None)
             await self._async_save()
@@ -282,13 +299,27 @@ class FrameLibrary:
         async with self._lock:
             await self._api.async_ensure_awake()
             deleted, failed = [], []
+            unconfirmed: dict[str, list[str]] = {}
             for path in dict.fromkeys(paths):
                 _, _, gallery, filename = path.split("/")
                 if await self._api.delete_image(filename, gallery=gallery, wake=False):
-                    self.galleries.get(gallery, {}).pop(filename, None)
                     deleted.append(path)
                 else:
-                    failed.append(path)
+                    unconfirmed.setdefault(gallery, []).append(path)
+            for gallery, candidates in unconfirmed.items():
+                try:
+                    remaining = {name.casefold() for name in await self._async_read_gallery(gallery, verify_end=True)}
+                except HomeAssistantError:
+                    failed.extend(candidates)
+                    continue
+                for path in candidates:
+                    if path.rsplit("/", 1)[1].casefold() in remaining:
+                        failed.append(path)
+                    else:
+                        deleted.append(path)
+            for path in deleted:
+                _, _, gallery, filename = path.split("/")
+                self.galleries.get(gallery, {}).pop(filename, None)
             if deleted:
                 await self._async_save()
             return {"deleted": deleted, "failed": failed}

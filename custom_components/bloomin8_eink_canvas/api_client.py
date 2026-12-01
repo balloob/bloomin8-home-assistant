@@ -1384,7 +1384,10 @@ class EinkCanvasApiClient:
                 async with self._session.get(f"http://{self._host}/gallery/list", allow_redirects=False, auto_decompress=False) as response:
                     if response.status == 200:
                         galleries = json.loads(await read_bounded(response))
-                        if isinstance(galleries, list):
+                        if isinstance(galleries, list) and all(
+                            isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"]
+                            for item in galleries
+                        ):
                             return galleries
         except Exception as err:
             _LOGGER.error("Error getting galleries: %s", type(err).__name__)

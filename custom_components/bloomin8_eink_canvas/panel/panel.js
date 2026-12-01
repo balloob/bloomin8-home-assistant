@@ -649,10 +649,10 @@ class Bloomin8LibraryPanel extends LitElement {
   }
 
   _duplicatePlaylist() {
-    const base = `${this._playlist.name} (copy)`;
+    const base = `${this._playlist.name.replaceAll(" ", "_")}-copy`;
     const names = new Set(this._playlists.map(({ name }) => name.toLowerCase()));
     let name = base;
-    for (let i = 2; names.has(name.toLowerCase()); i++) name = `${this._playlist.name} (copy ${i})`;
+    for (let i = 2; names.has(name.toLowerCase()); i++) name = `${base}-${i}`;
     this._editPlaylist({ ...this._playlist, name });
     this._playlistSettings = false;
     this._dirty = true;
@@ -862,7 +862,11 @@ class Bloomin8LibraryPanel extends LitElement {
         await this._loadAllPhotos();
       }
       if (!initial) this._notice = "Library refreshed.";
-      if (result.missing_previews) this._error = `Could not cache ${result.missing_previews} photo previews. Refresh to try again.`;
+      const warnings = [];
+      const unreadable = this._playlists.filter(item => item.unreadable).map(item => item.name);
+      if (unreadable.length) warnings.push(`Could not read these playlists: ${unreadable.join(", ")}.`);
+      if (result.missing_previews) warnings.push(`Could not cache ${result.missing_previews} photo previews. Refresh to try again.`);
+      this._error = warnings.join(" ");
     } finally {
       this._syncing = undefined;
     }
@@ -1755,6 +1759,8 @@ class Bloomin8LibraryPanel extends LitElement {
         </h2>
         ${this._draft && this._playlistNameConflict ? html`
           <p class="error" id="name-conflict" role="alert">A playlist already uses that name. Choose another name.</p>` : nothing}
+        ${this._draft && this._draft.name !== this._draft.originalName && this._draft.name.includes(" ") ? html`
+          <small>Some frames cannot delete playlist names with spaces. Use a hyphen or underscore.</small>` : nothing}
         ${this._draft ? this._editTiming() : title === this._activePlaylist ? html`
           <div class="playlist-playback">
             <span class="playlist-active">Active</span>
@@ -1778,7 +1784,7 @@ class Bloomin8LibraryPanel extends LitElement {
               @click=${(event) => this._play(event.currentTarget, "show_playlist", { name }, "Playlist started.")}>
               <span class="play-icon" aria-hidden="true"></span>
             </button>
-            <button type="button" class="button button-icon" aria-label="Edit playlist" title="Edit playlist" ?disabled=${this._busy}
+            <button type="button" class="button button-icon" aria-label="Edit playlist" title="Edit playlist" ?disabled=${this._busy || !list}
               @click=${() => this._editPlaylist(this._playlist, name)}>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1790,7 +1796,7 @@ class Bloomin8LibraryPanel extends LitElement {
                 <span class="more-icon" aria-hidden="true"></span>
               </summary>
               <div class="overflow-items">
-                <button type="button" class="button button-ghost" ?disabled=${this._busy}
+                <button type="button" class="button button-ghost" ?disabled=${this._busy || !list}
                   @click=${this._duplicatePlaylist}>Duplicate playlist</button>
                 <button type="button" class="button button-ghost button-destructive" ?disabled=${this._busy}
                   @click=${this._deletePlaylist}>Delete playlist…</button>
@@ -1799,7 +1805,8 @@ class Bloomin8LibraryPanel extends LitElement {
           </div>
         </div>
         ${this._playlistHeading(name)}
-        ${this._renderImages(this._playlist.type === "time" ? scheduleOrder(list) : list, "playlist")}
+        ${list ? this._renderImages(this._playlist.type === "time" ? scheduleOrder(list) : list, "playlist")
+          : html`<p class="empty">The frame lists this playlist but could not return its photos. Refresh the library to try again.</p>`}
       </section>`;
   }
 

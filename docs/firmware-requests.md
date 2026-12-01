@@ -19,3 +19,7 @@ Let users set a daily blackout period in local time. Skip playlist wakes during 
 ### Make Wi-Fi optional on playlist wakes
 
 Add an option to advance a local playlist with Wi-Fi off. The photos are already on the frame, so it could save battery on each scheduled change.
+
+### Read and delete playlist names with spaces
+
+On the 28.5-inch frame running 0.3.1, a name with spaces works in the JSON bodies of `PUT /playlist` and `POST /show` and appears in `GET /playlist/list`. Reading it with either `%20` or `+` for a space returns 404. Deletion also fails. Please decode the name query parameter for both operations.

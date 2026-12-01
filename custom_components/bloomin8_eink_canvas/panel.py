@@ -285,6 +285,9 @@ async def _ws_playlists(
 
     playlist = coordinator.cached_playlist(msg["name"])
     if playlist is None:
+        if any(item["name"] == msg["name"] and item.get("unreadable") for item in coordinator.cached_playlists()):
+            connection.send_result(msg["id"], {"name": msg["name"], "unreadable": True})
+            return
         raise HomeAssistantError(translation_domain=DOMAIN, translation_key="load_playlist")
     items = []
     for item in playlist["list"]:

@@ -420,6 +420,10 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
             items = self.connection.send_result.call_args.args[1]["list"]
             self.assertEqual(items[-1]["path"], path)
             self.coordinator.cached_playlist.return_value = None
+            self.coordinator.cached_playlists.return_value = [{"name": "All", "unreadable": True}]
+            await unwrap(panel._ws_playlists)(self.hass, self.connection, msg)
+            self.connection.send_result.assert_called_with(3, {"name": "All", "unreadable": True})
+            self.coordinator.cached_playlists.return_value = []
             with self.assertRaises(HomeAssistantError):
                 await unwrap(panel._ws_playlists)(self.hass, self.connection, msg)
         self.assertRaises(panel.vol.Invalid, panel._segment, "../x")

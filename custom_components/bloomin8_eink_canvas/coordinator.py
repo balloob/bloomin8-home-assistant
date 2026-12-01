@@ -220,7 +220,10 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
 
     @property
     def playlists_cached(self) -> bool:
-        return self._playlists is not None and self._playlists.keys() <= self._playlist_details.keys()
+        return self._playlists is not None and all(
+            name in self._playlist_details or summary.get("unreadable")
+            for name, summary in self._playlists.items()
+        )
 
     def cached_playlists(self) -> list[dict[str, Any]]:
         cached = self._playlists or {}
@@ -238,17 +241,18 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
             if playlists is None:
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="list_playlists")
             details = {}
+            summaries = {item["name"]: dict(item) for item in playlists}
             async with keep_awake_during_sync(self._api):
                 for item in playlists:
                     name = item["name"]
                     definition = await self._api.get_playlist(name, wake=False)
                     if definition is None:
-                        raise HomeAssistantError(
-                            translation_domain=DOMAIN, translation_key="read_playlist",
-                            translation_placeholders={"name": str(name)},
-                        )
-                    details[name] = definition
-            self._playlists = {item["name"]: item for item in playlists}
+                        summaries[name]["unreadable"] = True
+                        _LOGGER.warning("Frame lists playlist %s but could not return its contents", name)
+                        definition = self.cached_playlist(name)
+                    if definition is not None:
+                        details[name] = definition
+            self._playlists = summaries
             active = (self.data or {}).get("playlist")
             changed = self.cached_playlist(active) != details.get(active)
             self._playlist_details = details
@@ -295,7 +299,7 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
                 return await self._async_write_playlist(playlist)
 
             # The frame keys playlists by name. Confirm the new entry before deleting the source.
-            if not await self._api.put_playlist(playlist):
+            if not await self._async_put_or_verify(playlist):
                 return False
             summaries = await self._api.get_playlists(wake=False)
             if summaries is None or not any(item["name"] == name for item in summaries):
@@ -311,8 +315,14 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
                 await self._publish_playback(None, None)
             return True
 
+    async def _async_put_or_verify(self, playlist: dict[str, Any]) -> bool:
+        if await self._api.put_playlist(playlist):
+            return True
+        saved = await self._api.get_playlist(playlist["name"], wake=False)
+        return saved is not None and all(saved.get(key) == value for key, value in playlist.items())
+
     async def _async_write_playlist(self, playlist: dict[str, Any]) -> bool:
-        if not await self._api.put_playlist(playlist):
+        if not await self._async_put_or_verify(playlist):
             return False
         self._cache_written_playlist(playlist)
         return True
@@ -572,7 +582,14 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
     async def async_delete_playlist(self, name: str) -> bool:
         async with self._playlist_lock:
             if not await self._api.delete_playlist(name):
-                return False
+                summaries = await self._api.get_playlists(wake=False)
+                if summaries is None:
+                    raise HomeAssistantError(translation_domain=DOMAIN, translation_key="unconfirmed_playlist_delete")
+                if any(item["name"].casefold() == name.casefold() for item in summaries):
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN, translation_key="playlist_still_listed",
+                        translation_placeholders={"name": name},
+                    )
             self._forget_playlist(name)
             return True
 

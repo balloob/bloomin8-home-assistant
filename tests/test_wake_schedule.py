@@ -15,6 +15,7 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
             coord = module.EinkCanvasDeviceInfoCoordinator(
                 Mock(), api_client=AsyncMock(), entry=Mock(entry_id="frame")
             )
+        coord._api.get_playlist.return_value = None
         coord._api.get_next_pull_wake.return_value = None
         return coord
 
@@ -312,12 +313,58 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
         self.assertEqual(await coord.async_list_playlists(use_cache=True), [])
         self.assertTrue(await coord.async_put_playlist(playlist))
         self.assertEqual(await coord.async_get_playlist("Travel", use_cache=True), playlist)
-        self.assertFalse(await coord.async_delete_playlist("Travel"))
+        api.get_playlists.return_value = [{"name": "Travel"}]
+        with self.assertRaises(HomeAssistantError) as error:
+            await coord.async_delete_playlist("Travel")
+        self.assertEqual(error.exception.translation_key, "playlist_still_listed")
         self.assertEqual(await coord.async_list_playlists(use_cache=True), [{"name": "Travel"}])
         self.assertTrue(await coord.async_delete_playlist("Travel"))
         self.assertEqual(await coord.async_list_playlists(use_cache=True), [])
-        api.get_playlists.assert_awaited_once_with(wake=True)
+        self.assertEqual(api.get_playlists.await_args_list, [call(wake=True), call(wake=False)])
         api.get_playlist.assert_not_awaited()
+
+    async def test_failed_playlist_delete_checks_frame_before_forgetting(self):
+        coord = self._coordinator()
+        playlist = {"name": "Test", "type": "duration", "list": []}
+        coord._playlist_details["Test"] = playlist
+        coord._api.delete_playlist.return_value = False
+        coord._api.get_playlists.side_effect = [None, [{"name": "Test"}], []]
+        for key in ("unconfirmed_playlist_delete", "playlist_still_listed"):
+            with self.assertRaises(HomeAssistantError) as error:
+                await coord.async_delete_playlist("Test")
+            self.assertEqual(error.exception.translation_key, key)
+            self.assertEqual(coord.cached_playlist("Test"), playlist)
+        self.assertTrue(await coord.async_delete_playlist("Test"))
+        self.assertIsNone(coord.cached_playlist("Test"))
+
+    async def test_refresh_preserves_unreadable_playlist_and_updates_other_entries(self):
+        coord = self._coordinator()
+        old = {"name": "Has spaces", "list": [{"name": "a"}]}
+        other = {"name": "Other", "list": []}
+        coord._playlist_details = {"Has spaces": old, "Removed": {}}
+        coord._api.get_playlists.return_value = [{"name": name} for name in ("Has spaces", "Unreadable", "Other")]
+        coord._api.get_playlist.side_effect = [None, None, other, old, other, other]
+        await coord.async_refresh_playlists()
+        self.assertEqual(coord._playlist_details, {"Has spaces": old, "Other": other})
+        self.assertTrue(coord.playlists_cached)
+        restored = self._coordinator()
+        restored._store.async_load.return_value = coord._cache_contents()
+        await restored.async_load_cached_data()
+        self.assertTrue(restored.playlists_cached)
+        self.assertTrue(restored.cached_playlists()[1]["unreadable"])
+        await coord.async_refresh_playlists()
+        self.assertTrue(all("unreadable" not in item for item in coord.cached_playlists()))
+
+    async def test_playlist_write_checks_content_after_lost_reply(self):
+        coord = self._coordinator()
+        edited = {"name": "Test", "type": "duration", "list": [{"name": "a"}]}
+        coord._api.put_playlist.return_value = False
+        coord._api.get_playlist.side_effect = [None, {**edited, "list": []}, edited]
+        self.assertFalse(await coord.async_put_playlist(edited))
+        self.assertFalse(await coord.async_put_playlist(edited))
+        self.assertIsNone(coord.cached_playlist("Test"))
+        self.assertTrue(await coord.async_put_playlist(edited))
+        self.assertEqual(coord.cached_playlist("Test"), edited)
 
     async def test_save_renames_and_duplicate_keeps_source(self):
         coord = self._coordinator()
@@ -465,8 +512,8 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
         with self.assertRaises(HomeAssistantError):
             await coord.async_refresh_playlists()
         coord._api.get_playlists.return_value = [{"name": "Gone"}]
-        with self.assertRaises(HomeAssistantError):
-            await coord.async_refresh_playlists()
+        await coord.async_refresh_playlists()
+        self.assertEqual(coord.cached_playlists(), [{"name": "Gone", "unreadable": True}])
         coord._api.get_device_info.return_value = None
         coord._api.show_next.return_value = True
         self.assertTrue(await coord.async_next_photo())

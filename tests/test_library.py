@@ -269,6 +269,7 @@ class FrameLibraryTests(IsolatedAsyncioTestCase):
     async def test_batch_delete_removes_only_files_the_frame_deleted(self):
         self.cache.galleries = {"default": {"a.jpg": {}, "b.jpg": {}}}
         self.api.delete_image.side_effect = [True, False]
+        self.api.get_gallery_images.return_value = {"data": [{"name": "b.jpg"}], "more": False}
         paths = ["/gallerys/default/a.jpg", "/gallerys/default/b.jpg"]
         result = await self.cache.async_delete_images(paths)
         self.assertEqual(result, {"deleted": paths[:1], "failed": paths[1:]})
@@ -276,14 +277,42 @@ class FrameLibraryTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.cache.galleries, {"default": {"b.jpg": {}}})
         self.store.async_save.assert_awaited_once()
 
+    async def test_failed_deletes_only_remove_confirmed_absent_entries(self):
+        self.cache.galleries = {"Trip": {"a": {}, "b": {}}}
+        self.api.delete_image.return_value = False
+        paths = ["/gallerys/Trip/a", "/gallerys/Trip/b"]
+        self.api.get_gallery_images.side_effect = [
+            {"data": [], "total": 2}, None, {"data": [None]}, {"data": []}, {"data": [{"name": "A"}], "more": False},
+        ]
+        for _ in range(4):
+            self.assertEqual(await self.cache.async_delete_images(paths), {"deleted": [], "failed": paths})
+        self.assertEqual(await self.cache.async_delete_images(paths), {"deleted": paths[1:], "failed": paths[:1]})
+        self.assertEqual(self.cache.galleries["Trip"], {"a": {}})
+        self.assertEqual(self.api.get_gallery_images.await_count, 5)
+        self.api.delete_gallery.return_value = False
+        self.api.get_galleries.side_effect = [None, []]
+        self.assertFalse(await self.cache.async_delete_gallery("Trip"))
+        self.assertTrue(await self.cache.async_delete_gallery("Trip"))
+        self.assertFalse(self.cache.galleries)
+
+    async def test_gallery_create_recovers_contents_after_lost_reply(self):
+        self.api._sanitize_gallery = EinkCanvasApiClient._sanitize_gallery
+        self.api.create_gallery.return_value = False
+        self.api.get_galleries.return_value = [{"name": "New_trip"}]
+        self.api.get_gallery_images.return_value = {"data": [{"name": "a.jpg"}], "total": 1}
+        self.assertTrue(await self.cache.async_create_gallery("New trip"))
+        self.assertIn("a.jpg", self.cache.galleries["New_trip"])
+
     async def test_gallery_creation_deletion_and_preview_cleanup(self):
         self.api._sanitize_gallery = EinkCanvasApiClient._sanitize_gallery
+        self.api.get_galleries.return_value = []
         self.api.create_gallery.side_effect = [False, True]
         self.assertFalse(await self.cache.async_create_gallery("Spring trip"))
         self.assertTrue(await self.cache.async_create_gallery("Spring trip"))
         self.assertEqual(self.cache.galleries, {"Spring_trip": {}})
         self.assertFalse(await self.cache.async_rename_gallery("Missing", "Holiday"))
         self.assertTrue(await self.cache.async_rename_gallery("Spring_trip", "Holiday"))
+        self.api.get_galleries.return_value = [{"name": "Spring_trip"}]
         self.api.delete_gallery.side_effect = [False, True]
         self.assertFalse(await self.cache.async_delete_gallery("Spring_trip"))
         self.assertTrue(await self.cache.async_delete_gallery("Spring_trip"))

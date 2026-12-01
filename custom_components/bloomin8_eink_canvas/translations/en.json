@@ -352,6 +352,12 @@
         "read_image": {
             "message": "Could not read the selected image."
         },
+        "playlist_still_listed": {
+            "message": "The frame still lists “{name}” after the delete request. Home Assistant kept the playlist."
+        },
+        "unconfirmed_playlist_delete": {
+            "message": "Home Assistant could not confirm deletion because it could not read the frame’s playlist list. Refresh the library to check."
+        },
         "read_playlist": {
             "message": "Could not read playlist {name}."
         },
