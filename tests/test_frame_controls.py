@@ -266,12 +266,14 @@ class FrameControlTests(IsolatedAsyncioTestCase):
     async def test_wake_keeps_an_online_frame_awake_without_bluetooth(self):
         with patch.object(api_client, "async_get_clientsession"):
             client = api_client.EinkCanvasApiClient(Mock(), "frame.local")
+        client.on_woke = Mock()
         with (
             patch.object(client, "async_is_reachable", return_value=True),
             patch.object(client, "whistle", return_value=True) as whistle,
             patch.object(api_client, "async_ble_wake") as wake,
         ):
             self.assertTrue(await client.async_ensure_awake(force_ble=True, keep_alive=True))
+        client.on_woke.assert_not_called()
         whistle.assert_awaited_once_with()
         wake.assert_not_awaited()
 
@@ -284,6 +286,7 @@ class FrameControlTests(IsolatedAsyncioTestCase):
                 hass, "192.0.2.1", mac_address=mac, on_host_changed=record_host, ble_wake_wait_seconds=0
             )
         client._session.get.return_value.__aenter__.return_value = json_response({"bt_mac": mac})
+        client.on_woke = Mock()
         client._last_ble_wake_attempt = monotonic()
         ping = AsyncMock(side_effect=[False, False, True])
         with (
@@ -294,6 +297,7 @@ class FrameControlTests(IsolatedAsyncioTestCase):
         wake.assert_awaited_once_with(hass, mac, read_ip=True, on_connected=None)
         self.assertEqual(client.host, "192.168.1.2")
         record_host.assert_called_once_with("192.168.1.2")
+        client.on_woke.assert_called_once_with()
         self.assertEqual(ping.await_count, 2)
 
     async def test_play_resolved_local_file_and_downloaded_photo(self):

@@ -159,6 +159,61 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
         coord._api.show_playlist.assert_awaited_once_with("All")
         coord._api.show_next.assert_awaited_once()
 
+    async def test_playlist_wake_restarts_interval_and_checks_actual_photo(self):
+        coord = self._coordinator()
+        coord.async_frame_woke()
+        coord._playlist_details["All"] = {"list": [{"name": x, "duration": 10800} for x in "abc"]}
+        with patch.object(module.time, "time", return_value=1000) as clock, patch.object(module, "async_track_point_in_utc_time") as track:
+            await coord.async_start_playlist("All")
+            clock.return_value = 10000
+            coord.async_frame_woke()
+            self.assertEqual(coord._cache_contents()["_playlist_deadline"], 20800)
+            self.assertFalse(coord._deadline_known)
+            coord._api.get_device_info.return_value = {"play_type": 2, "playlist": "All", "image": "a"}
+            await track.call_args.args[1](datetime.now(UTC))
+            self.assertEqual(coord._playlist_deadline, 20800)
+
+            clock.return_value = 20800
+            coord._advance_playlist_clock(datetime.fromtimestamp(20800, UTC))
+            self.assertEqual(coord.data["image"], "b")
+            self.assertTrue(coord.data["playback_estimated"])
+            check = track.call_args.args[1]
+            self.assertEqual(track.call_args.args[2].timestamp(), 20805)
+            clock.return_value = 20805
+            coord._api.get_device_info.return_value = {"play_type": 2, "playlist": "All", "image": "c"}
+            await check(datetime.fromtimestamp(20805, UTC))
+            self.assertEqual(coord.data["image"], "c")
+            self.assertNotIn("playback_estimated", coord.data)
+            self.assertEqual(coord._playlist_deadline, 31605)
+            self.assertEqual(coord._api.get_device_info.await_args_list, [call(wake=False)] * 2)
+
+    async def test_playlist_check_keeps_estimate_offline_and_discards_stale_reply(self):
+        coord = self._coordinator()
+        coord._playlist_details["All"] = {"list": [{"name": x, "duration": 600} for x in "ab"]}
+        with patch.object(module.time, "time", return_value=1000) as clock, patch.object(module, "async_track_point_in_utc_time") as track:
+            await coord.async_start_playlist("All")
+            contact = coord.last_successful_update
+            clock.return_value = 1600
+            coord._advance_playlist_clock(datetime.fromtimestamp(1600, UTC))
+            coord._api.get_device_info.return_value = None
+            check = track.call_args.args[1]
+            async with coord._playlist_lock:
+                await check(datetime.now(UTC))
+            coord._api.get_device_info.assert_not_awaited()
+            await check(datetime.now(UTC))
+            self.assertEqual(coord.data["image"], "b")
+            self.assertTrue(coord.data["playback_estimated"])
+            self.assertEqual(coord.last_successful_update, contact)
+
+            async def stop_playback(**kwargs):
+                coord.async_set_updated_data({"play_type": 0, "image": "other"})
+                return {"play_type": 2, "playlist": "All", "image": "a"}
+
+            coord._api.get_device_info.side_effect = stop_playback
+            coord.async_frame_woke()
+            await track.call_args.args[1](datetime.now(UTC))
+            self.assertEqual(coord.data["image"], "other")
+
     async def test_legacy_cache_starts_full_interval_then_reconciles_frame_report(self):
         coord = self._coordinator()
         items = [{"name": "a", "duration": 20}, {"name": "b", "duration": 30}]

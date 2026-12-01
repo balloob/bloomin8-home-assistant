@@ -104,6 +104,7 @@ class EinkCanvasApiClient:
         self._ripple_lock = asyncio.Lock()
         self._session = session if session is not None else async_get_clientsession(hass)
 
+        self.on_woke: Callable[[], None] | None = None
         self._on_host_changed = on_host_changed
         self._on_ble_connected = on_ble_connected
         self._mac_address = (mac_address or "").strip()
@@ -378,8 +379,7 @@ class EinkCanvasApiClient:
                     self._host = candidate
                     if self._on_host_changed is not None:
                         self._on_host_changed(candidate)
-                    return True
-                if await self.async_is_reachable():
+                elif await self.async_is_reachable():
                     _LOGGER.debug(
                         "%s HTTP online (host=%s, mac=%s, http_wait_dt=%.2fs, max_wait=%ss)",
                         log_prefix,
@@ -388,8 +388,12 @@ class EinkCanvasApiClient:
                         time.monotonic() - start,
                         self._http_online_timeout_seconds,
                     )
-                    return True
-                await asyncio.sleep(_HTTP_ONLINE_POLL_INTERVAL_SECONDS)
+                else:
+                    await asyncio.sleep(_HTTP_ONLINE_POLL_INTERVAL_SECONDS)
+                    continue
+                if result.ok and self.on_woke is not None:
+                    self.on_woke()
+                return True
 
             _LOGGER.warning(
                 "%s attempt finished, but device did not come online over HTTP within %ss (%s)",

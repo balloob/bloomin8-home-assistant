@@ -254,6 +254,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: EinkCanvasConfigEntry) -
         entry=entry,
     )
 
+    api_client.on_woke = coordinator.async_frame_woke
+
     # Store runtime data early so platforms can reference it even if the device is asleep.
     library = FrameLibrary(hass, api_client, entry.entry_id, on_change=coordinator.async_update_listeners)
     runtime_data = RuntimeData(

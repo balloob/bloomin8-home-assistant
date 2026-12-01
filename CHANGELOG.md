@@ -10,6 +10,7 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 - Upload and delete actions require an administrator and a frame target. Image files and URLs use Home Assistant’s allowlists, including sources resolved by the media picker. Wi-Fi setup identifies the Bluetooth recipient, and the integration verifies the frame before accepting a changed IP address.
 
 ### Playlist editor
+- The active photo and dashboard artwork now follow timer restarts after a Bluetooth wake. Home Assistant checks the photo over Wi-Fi after long playlist intervals.
 - New and renamed playlists require names without spaces. Existing playlists keep their names.
 - Failed playlist saves and deletes now check the frame before updating the cache. Gallery and photo deletes also check for confirmed removal. One unreadable playlist no longer prevents a library sync.
 - After an active playlist is reordered, **Next photo** reloads the saved order once and plays the successor of the displayed photo.
