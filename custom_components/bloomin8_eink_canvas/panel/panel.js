@@ -616,11 +616,15 @@ class Bloomin8LibraryPanel extends LitElement {
     this._playlistRemoval = undefined;
   }
 
+  get _playlistNameHasSpaces() {
+    return this._draft && this._draft.name !== this._draft.originalName && /\s/u.test(this._draft.name);
+  }
+
   _savePlaylist(event) {
     event.preventDefault();
     const draft = this._draft;
-    const name = draft.name.trim();
-    if (!name || this._playlistRemoval) return;
+    const name = draft.name;
+    if (!name.trim() || this._playlistNameHasSpaces || this._playlistRemoval) return;
     if (name !== draft.originalName && this._playlists.some(playlist =>
       playlist.name !== draft.originalName && playlist.name.toLowerCase() === name.toLowerCase())) {
       this._playlistNameConflict = true;
@@ -1751,7 +1755,8 @@ class Bloomin8LibraryPanel extends LitElement {
         <h2 id="library-dialog-title" tabindex="-1" aria-label=${this._draft ? title : nothing}>
           ${this._draft ? html`<input class="playlist-name" aria-label="Playlist name" form="playlist-editor"
             required placeholder="New playlist" .value=${this._draft.name} ?disabled=${this._busy || Boolean(this._playlistRemoval)}
-            aria-invalid=${Boolean(this._playlistNameConflict)} aria-describedby=${this._playlistNameConflict ? "name-conflict" : nothing}
+            aria-invalid=${Boolean(this._playlistNameConflict || this._playlistNameHasSpaces)}
+            aria-describedby=${this._playlistNameHasSpaces ? "name-spaces" : this._playlistNameConflict ? "name-conflict" : nothing}
             @input=${(e) => {
               this._playlistNameConflict = false;
               this._changeDraft({ name: e.target.value });
@@ -1759,8 +1764,8 @@ class Bloomin8LibraryPanel extends LitElement {
         </h2>
         ${this._draft && this._playlistNameConflict ? html`
           <p class="error" id="name-conflict" role="alert">A playlist already uses that name. Choose another name.</p>` : nothing}
-        ${this._draft && this._draft.name !== this._draft.originalName && this._draft.name.includes(" ") ? html`
-          <small>Some frames cannot delete playlist names with spaces. Use a hyphen or underscore.</small>` : nothing}
+        ${this._playlistNameHasSpaces ? html`
+          <small class="error" id="name-spaces">Playlist names cannot contain spaces. Use a hyphen or underscore.</small>` : nothing}
         ${this._draft ? this._editTiming() : title === this._activePlaylist ? html`
           <div class="playlist-playback">
             <span class="playlist-active">Active</span>
@@ -1823,7 +1828,7 @@ class Bloomin8LibraryPanel extends LitElement {
               <button type="button" class="button button-destructive" ?disabled=${!removal.size}
                 @click=${this._removePlaylistPhotos}>Remove selected</button>
             ` : html`
-              <button type="submit" class="button button-primary" form="playlist-editor" ?disabled=${this._busy || !draft.name.trim()}>Save</button>
+              <button type="submit" class="button button-primary" form="playlist-editor" ?disabled=${this._busy || !draft.name.trim() || this._playlistNameHasSpaces}>Save</button>
               <button type="button" class="button button-icon" title="Add photos" aria-label="Add photos"
                 ?disabled=${this._busy} @click=${this._addImages}><span class="plus" aria-hidden="true"></span></button>
               <button type="button" class="button button-icon" title="Remove photos" aria-label="Remove photos"

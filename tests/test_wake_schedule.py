@@ -379,11 +379,34 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
         self.assertTrue(await coord.async_save_playlist(renamed, original_name="Travel"))
         coord._api.delete_playlist.assert_awaited_once_with("Travel")
         self.assertIsNone(coord.cached_playlist("Travel"))
-        duplicate = dict(renamed, name="Morning (copy)")
+        duplicate = dict(renamed, name="Morning-copy")
         self.assertTrue(await coord.async_save_playlist(duplicate, original_name=None))
         self.assertEqual(coord.cached_playlist("Morning"), renamed)
-        self.assertEqual(coord.cached_playlist("Morning (copy)"), duplicate)
+        self.assertEqual(coord.cached_playlist("Morning-copy"), duplicate)
         coord._api.delete_playlist.assert_awaited_once()
+
+    async def test_creating_and_renaming_reject_spaces_before_contacting_frame(self):
+        coord = self._coordinator()
+        for source in (None, "Travel"):
+            for name in ("New trip", " Trip", "Trip ", "Road\ttrip"):
+                with self.subTest(source=source, name=name), self.assertRaises(HomeAssistantError) as raised:
+                    await coord.async_save_playlist({"name": name, "list": []}, original_name=source)
+                self.assertEqual(raised.exception.translation_key, "playlist_name_spaces")
+        self.assertEqual(coord._api.mock_calls, [])
+        old = {"name": "Old trip", "list": []}
+        coord._playlist_details["Old trip"] = old
+        self.assertTrue(await coord.async_save_playlist(old, original_name="Old trip"))
+
+    async def test_legacy_upsert_only_allows_spaces_for_existing_name(self):
+        coord = self._coordinator()
+        old = {"name": "Old trip", "list": []}
+        coord._api.get_playlists.side_effect = [[], None, [{"name": "Old trip"}]]
+        for key in ("playlist_name_spaces", "list_playlists"):
+            with self.assertRaises(HomeAssistantError) as raised:
+                await coord.async_put_playlist(old)
+            self.assertEqual(raised.exception.translation_key, key)
+        coord._api.put_playlist.assert_not_awaited()
+        self.assertTrue(await coord.async_put_playlist(old))
 
     async def test_duplicate_cannot_overwrite_an_existing_name(self):
         coord = self._coordinator()

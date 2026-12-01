@@ -331,6 +331,9 @@
         "finish_playlist_rename": {
             "message": "The new playlist was saved, but removal of the old name could not be confirmed. Refresh the library to check both names."
         },
+        "playlist_name_spaces": {
+            "message": "Playlist names cannot contain spaces. Use a hyphen or underscore."
+        },
         "playlist_name_taken": {
             "message": "A playlist already uses that name. Choose another name."
         },

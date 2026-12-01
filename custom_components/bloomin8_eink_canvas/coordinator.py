@@ -277,11 +277,21 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
             return playlist
 
     async def async_put_playlist(self, playlist: dict[str, Any]) -> bool:
+        name = playlist["name"]
         async with self._playlist_lock:
+            # Older clients send an upsert without identifying the original playlist.
+            if any(char.isspace() for char in name):
+                summaries = await self._api.get_playlists()
+                if summaries is None:
+                    raise HomeAssistantError(translation_domain=DOMAIN, translation_key="list_playlists")
+                if not any(item["name"] == name for item in summaries):
+                    raise HomeAssistantError(translation_domain=DOMAIN, translation_key="playlist_name_spaces")
             return await self._async_write_playlist(playlist)
 
     async def async_save_playlist(self, playlist: dict[str, Any], *, original_name: str | None) -> bool:
         name = playlist["name"]
+        if name != original_name and any(char.isspace() for char in name):
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="playlist_name_spaces")
         async with self._playlist_lock:
             if original_name == name:
                 if self.cached_playlist(name) is None:

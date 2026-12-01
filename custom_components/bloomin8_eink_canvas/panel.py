@@ -74,9 +74,11 @@ _RIPPLE_PRESETS = {
 }
 _IMAGE_PATH = vol.All(str, _image_path)
 _GALLERY = vol.All(_NAME, _segment)
+# Keep the exact destination name so validation can also reject spaces at its ends.
+_PLAYLIST_NAME = vol.All(str, vol.Length(min=1))
 _PLAYLIST = vol.Any(
     {
-        vol.Required("name"): _NAME,
+        vol.Required("name"): _PLAYLIST_NAME,
         vol.Required("type"): "duration",
         vol.Required("list"): [
             {
@@ -86,7 +88,7 @@ _PLAYLIST = vol.Any(
         ],
     },
     {
-        vol.Required("name"): _NAME,
+        vol.Required("name"): _PLAYLIST_NAME,
         vol.Required("type"): "time",
         vol.Optional("time_offset"): int,
         vol.Required("list"): [{vol.Required("name"): _IMAGE_PATH, vol.Required("time"): _NAME}],
@@ -375,7 +377,7 @@ async def _ws_preview(
             {
                 vol.Required("operation"): "save_playlist",
                 vol.Required("playlist"): _PLAYLIST,
-                vol.Optional("original_name"): vol.Any(None, _NAME),
+                vol.Optional("original_name"): vol.Any(None, _PLAYLIST_NAME),
             },
             {
                 vol.Required("operation"): vol.In(("play_from_photo", "remove_photo_from_playlist")),

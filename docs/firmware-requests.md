@@ -1,5 +1,11 @@
 # BLOOMIN8 firmware requests
 
+## Bugs
+
+### Read and delete playlist names with spaces
+
+On the 28.5-inch frame running 0.3.1, a name with spaces works in the JSON bodies of `PUT /playlist` and `POST /show` and appears in `GET /playlist/list`. Reading it with either `%20` or `+` for a space returns 404. Deletion also fails. Please decode the name query parameter for both operations.
+
 ### Start a playlist at a specific photo
 
 On the 28.5-inch frame running 0.3.1, `POST /show` with `play_type=2`, `playlist`, and `image` always starts at the first photo. Please honor the requested image. The current workaround is to call `/showNext` repeatedly, which can render intermediate photos.
@@ -7,6 +13,8 @@ On the 28.5-inch frame running 0.3.1, `POST /show` with `play_type=2`, `playlist
 ### Use the saved order when advancing an edited playlist
 
 On the 28.5-inch frame running 0.3.1, moving a photo into second place in the active playlist saved the new order, but `/showNext` went from the first photo to the third. Please use the updated list and advance from the displayed photo. Starting the playlist again reloads the saved order.
+
+## Feature requests
 
 ### Report the time of the next photo change
 
@@ -19,7 +27,3 @@ Let users set a daily blackout period in local time. Skip playlist wakes during 
 ### Make Wi-Fi optional on playlist wakes
 
 Add an option to advance a local playlist with Wi-Fi off. The photos are already on the frame, so it could save battery on each scheduled change.
-
-### Read and delete playlist names with spaces
-
-On the 28.5-inch frame running 0.3.1, a name with spaces works in the JSON bodies of `PUT /playlist` and `POST /show` and appears in `GET /playlist/list`. Reading it with either `%20` or `+` for a space returns 404. Deletion also fails. Please decode the name query parameter for both operations.

@@ -105,7 +105,7 @@ BLOOMIN8 uses Home Assistant’s file and URL allowlists when it reads an image,
 | Upload dithered image data | Supply a `filename` and base64 `dithered_image_data` prepared for the target frame. |
 | Delete image | Supply the `filename` and optionally the `gallery`. |
 
-On the 28.5-inch frame with firmware 0.3.1, use underscores or hyphens in place of spaces in new playlist names. The frame can list a name with spaces and still refuse to read or delete it. **Refresh library** keeps the other playlists available and identifies any it could not read.
+Use a hyphen or underscore when creating or renaming a playlist. Home Assistant rejects spaces because the 28.5-inch frame on firmware 0.3.1 can list these names but cannot read or delete them through its local API. **Refresh library** keeps the other playlists available and identifies any it could not read.
 
 If a photo upload is interrupted, use **Refresh library** before uploading it again. The frame can save an image before Home Assistant receives its filename.
 
