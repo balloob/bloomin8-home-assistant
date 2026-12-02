@@ -231,7 +231,8 @@ class Bloomin8LibraryPanel extends LitElement {
     const entityId = this._frames.find((frame) => frame.id === this._frameId)?.entity_id;
     const player = this._hass.states?.[entityId];
     this._canAdvance = Boolean(player?.attributes.supported_features & NEXT_TRACK);
-    this._currentPhoto = player?.attributes.media_content_id;
+    // The library copy of the photo on screen, which can have another name than the one the frame reports.
+    this._currentPhoto = player?.attributes.library_photo ?? player?.attributes.media_content_id;
     this._estimatedPhoto = player?.attributes.playback_estimated;
     this._activePlaylist = player?.attributes.media_playlist;
     this._singlePhoto = Boolean(this._currentPhoto && player?.attributes.play_type === 0);

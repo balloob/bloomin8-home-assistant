@@ -8,6 +8,7 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 ## [Unreleased]
 
 - Upload and delete actions require an administrator and a frame target. Image files and URLs use Home Assistant’s allowlists, including sources resolved by the media picker. Wi-Fi setup identifies the Bluetooth recipient, and the integration verifies the frame before accepting a changed IP address.
+- Dashboard artwork now appears for photos the frame shows but does not list, such as photos sent from the BLOOMIN8 app. Home Assistant downloads the photo during **Refresh library** or after any read of an awake frame, without waking it. When the photo matches a Library photo, the media player’s new `library_photo` attribute names it and the Library marks it **Now showing**.
 
 ### Playlist editor
 - The active photo and dashboard artwork now follow timer restarts after a Bluetooth wake. Home Assistant checks the photo over Wi-Fi after long playlist intervals.

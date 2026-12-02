@@ -174,11 +174,15 @@ class EinkDisplayMediaPlayer(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator],
         return path if isinstance(path, str) and path else None
 
     @property
-    def extra_state_attributes(self) -> dict[str, int]:
+    def extra_state_attributes(self) -> dict[str, Any]:
         mode = (self.coordinator.data or {}).get("play_type")
-        attrs = {"play_type": int(str(mode))} if str(mode) in ("0", "1", "2") else {}
+        attrs: dict[str, Any] = {"play_type": int(str(mode))} if str(mode) in ("0", "1", "2") else {}
         if (self.coordinator.data or {}).get("playback_estimated"):
             attrs["playback_estimated"] = True
+        library = self._config_entry.runtime_data.library
+        if library is not None and (photo := library.library_photo(self.media_content_id)):
+            # The library copy of the photo on screen; the frame can report another file name.
+            attrs["library_photo"] = photo
         return attrs
 
     @property

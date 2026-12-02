@@ -182,6 +182,7 @@ class FrameControlTests(IsolatedAsyncioTestCase):
     def test_cached_photo_and_active_playlist(self):
         coordinator = Mock(data={})
         entry = Mock()
+        entry.runtime_data.library = None
         player = EinkDisplayMediaPlayer(coordinator, Mock(), entry, "Frame")
         self.assertIsNone(player.media_content_id)
         self.assertIsNone(player.media_playlist)
@@ -518,7 +519,7 @@ class FrameControlTests(IsolatedAsyncioTestCase):
     async def test_queued_initial_panel_refresh_reuses_the_media_browser_index(self):
         api = AsyncMock()
         cache = Mock(synced=False, async_refresh=AsyncMock(), async_cache_missing_previews=AsyncMock(return_value=0))
-        coordinator = Mock(playlists_cached=False, async_refresh_playlists=AsyncMock())
+        coordinator = Mock(playlists_cached=False, async_refresh_playlists=AsyncMock(), async_refresh=AsyncMock())
         runtime = integration.RuntimeData("frame", api, coordinator, library=cache)
         async with runtime._library_sync_lock:
             task = asyncio.create_task(runtime.async_refresh_library(initial=True))
@@ -530,6 +531,7 @@ class FrameControlTests(IsolatedAsyncioTestCase):
         api.async_ensure_awake.assert_not_awaited()
         await runtime.async_refresh_library()
         cache.async_refresh.assert_awaited_once_with(wake=True)
+        coordinator.async_refresh.assert_awaited_once_with()
 
     def test_upload_resolution_uses_the_frame_dimensions(self):
         for width, height in ((480, 800), (1200, 1600), (2160, 3060), (600, 1024)):
