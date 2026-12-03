@@ -670,7 +670,7 @@ def _register_services(hass: HomeAssistant) -> None:
                         raw = image.content
                     else:
                         resolved = await media_source.async_resolve_media(hass, source_id, None)
-                        raw = await read_resolved_image(hass, resolved, source_id)
+                        raw = await read_resolved_image(hass, resolved)
                 elif _looks_like_url(source_id):
                     raw = await download_image(hass, source_id)
                 else:

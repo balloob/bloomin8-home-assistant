@@ -7,7 +7,7 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 
 ## [Unreleased]
 
-- Upload and delete actions require an administrator and a frame target. Image files and URLs use Home Assistant’s allowlists, including sources resolved by the media picker. Wi-Fi setup identifies the Bluetooth recipient, and the integration verifies the frame before accepting a changed IP address.
+- Upload and delete actions require an administrator and a frame target. Direct file paths and URLs use Home Assistant’s allowlists. Wi-Fi setup identifies the Bluetooth recipient, and the integration verifies the frame before accepting a changed IP address.
 
 ### Playlist editor
 - The active photo and dashboard artwork now follow timer restarts after a Bluetooth wake. Home Assistant checks the photo over Wi-Fi after long playlist intervals.
@@ -57,7 +57,7 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 - Gallery and playlist management now uses the Library and its WebSocket API. The integration no longer registers the gallery and playlist actions. To replace `show_playlist` in an automation, call `media_player.play_media` on the frame with `media_content_type: playlist` and `media_content_id: "playlist:Family"` for a playlist named Family.
 
 ### Bug fixes
-- Photos selected from Immich in the media player or upload action now load through Home Assistant’s signed media URL.
+- Photos selected from a Home Assistant media source work in the media player and upload action without extra allowlist entries.
 - Ripple previews loop while open and restart from the first frame when reopened.
 - Clear Screen reports a missing acknowledgement. Batch uploads require a distinct confirmation for every photo.
 - Skip raw dithered uploads when the frame is unreachable and report upload failures to the calling action.

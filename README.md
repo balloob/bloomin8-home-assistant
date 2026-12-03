@@ -95,7 +95,7 @@ Playing a photo from Home Assistant Media uploads it and requests display in the
 
 Upload and delete actions require an administrator and an explicit frame target. You can target frame entities, devices, or areas. The default gallery is `default`.
 
-To use images from external directories or URLs, [configure the Home Assistant allowlists](https://www.home-assistant.io/integrations/homeassistant/#allowlist_external_dirs).
+When supplying a file path or URL directly, [configure the Home Assistant allowlists](https://www.home-assistant.io/integrations/homeassistant/#allowlist_external_dirs).
 
 | Action | Parameters |
 | --- | --- |

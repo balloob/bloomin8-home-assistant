@@ -346,7 +346,7 @@ class FrameControlTests(IsolatedAsyncioTestCase):
         player._screen_width, player._screen_height = 480, 800
         hass.data = {"http.auth": "content-user"}
         hass.config.is_allowed_external_url.return_value = False
-        hass.config.is_allowed_path.return_value = True
+        hass.config.is_allowed_path.return_value = False
         for local in (path, None):
             with (
                 patch.object(integration.media_source, "async_get_media_image", return_value=None),
