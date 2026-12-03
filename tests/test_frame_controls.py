@@ -424,7 +424,13 @@ class FrameControlTests(IsolatedAsyncioTestCase):
         coordinator.cached_playlists = Mock(return_value=[{"name": name}])
         coordinator.cached_playlist = Mock(return_value={"list": [None, *({"name": path} for path in paths)]})
 
-        root = await player.async_browse_media()
+        source = Mock(media_content_id="media-source://camera")
+        with patch.object(integration.media_source, "async_browse_media", return_value=Mock(children=[source])) as browse:
+            root = await player.async_browse_media()
+            browse.assert_awaited_once_with(player.hass, None)
+            self.assertEqual([item.media_content_id for item in root.children], ["gallery:default", "playlists", source.media_content_id])
+            await player.async_browse_media("directory", root.children[-1].media_content_id)
+            self.assertEqual(browse.await_args.args, (player.hass, source.media_content_id))
         folder = next(item for item in root.children if item.title == "Playlists")
         coordinator.cached_playlists.assert_not_called()
         playlists = await player.async_browse_media(folder.media_content_type, folder.media_content_id)
@@ -484,10 +490,11 @@ class FrameControlTests(IsolatedAsyncioTestCase):
         )
         player = EinkDisplayMediaPlayer(coordinator, Mock(), entry, "Frame")
 
-        root, gallery = await asyncio.gather(
-            player.async_browse_media(),
-            player.async_browse_media(media_content_id="gallery:default"),
-        )
+        with patch.object(integration.media_source, "async_browse_media", side_effect=HomeAssistantError("unavailable")):
+            root, gallery = await asyncio.gather(
+                player.async_browse_media(),
+                player.async_browse_media(media_content_id="gallery:default"),
+            )
         self.assertEqual(root.children[0].title, "Default gallery")
         self.assertEqual([item.media_content_id for item in gallery.children], [photo])
         self.assertIsNone(gallery.children[0].thumbnail)

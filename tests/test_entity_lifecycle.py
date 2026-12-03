@@ -96,9 +96,10 @@ class EntityTests(IsolatedAsyncioTestCase):
             await player.async_added_to_hass()
         self.assertTrue(player.device_info["identifiers"])
         for mode in ("2", 2, 1, 0):
-            self.coord.data.update(play_type=mode, image="/gallerys/Trips/car.jpg", playback_estimated=True)
+            self.coord.data.update(play_type=mode, playlist="Road Trip", image="/gallerys/Trips/car.jpg", playback_estimated=True)
             await player.async_update()
-            self.assertEqual(player.media_title, "car.jpg")
+            self.assertEqual(player.media_title, "Road Trip" if mode in (2, "2") else None)
+            self.assertEqual(player.media_content_id, "/gallerys/Trips/car.jpg")
             self.assertEqual(player.extra_state_attributes["playback_estimated"], True)
             self.assertEqual(bool(player.supported_features & media_player.MediaPlayerEntityFeature.NEXT_TRACK), mode != 0)
         self.coord.async_next_photo = AsyncMock(return_value=False)

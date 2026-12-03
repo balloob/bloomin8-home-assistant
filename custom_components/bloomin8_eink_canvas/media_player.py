@@ -218,10 +218,7 @@ class EinkDisplayMediaPlayer(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator],
 
     @property
     def media_title(self) -> str | None:
-        """Return the current media title."""
-        if path := self.media_content_id:
-            return path.rsplit("/", 1)[-1]
-        return None
+        return self.media_playlist
 
     async def async_update(self) -> None:
         """Update entity state from cached coordinator/runtime data (no I/O)."""
@@ -382,7 +379,7 @@ class EinkDisplayMediaPlayer(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator],
                     except HomeAssistantError as err:
                         _LOGGER.warning("Could not initialize frame library: %s", err)
             if media_id in ("", "device_galleries"):
-                return self._browse_root()
+                return await self._async_browse_root()
             elif media_id.startswith("gallery:"):
                 return self._browse_gallery_images(media_id.removeprefix("gallery:"))
             elif media_id == "playlists":
@@ -390,24 +387,8 @@ class EinkDisplayMediaPlayer(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator],
             elif is_playlist:
                 return self._browse_playlist(media_id.removeprefix("playlist:"))
             elif media_id == "local_media":
-                # Show the *media source root* so the user can browse all providers
-                # (local media, camera sources, streamers, TTS, ...). Individual
-                # providers may still error if not configured, which is handled in
-                # the exception path below.
-                # Don't apply the filter at the root provider list — some
-                # providers validate config eagerly and would emit errors before
-                # the user even picks one.
-                return await media_source.async_browse_media(
-                    self.hass,
-                    None,
-                )
+                return await media_source.async_browse_media(self.hass, None)
             else:
-                # If possible, keep browsing focused on images to avoid listing
-                # irrelevant audio/video items for an e-ink photo frame.
-                # NOTE: We intentionally do *not* apply the filter at the root
-                # provider list (media_content_id=None), because some providers may
-                # validate config eagerly and emit errors even before the user selects
-                # a provider.
                 return await media_source.async_browse_media(
                     self.hass,
                     media_content_id,
@@ -434,8 +415,7 @@ class EinkDisplayMediaPlayer(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator],
                 children=[],
             )
 
-    def _browse_root(self) -> BrowseMedia:
-        """Browse root level - show device galleries and local media."""
+    async def _async_browse_root(self) -> BrowseMedia:
         runtime = self._config_entry.runtime_data
         library = runtime.library
         names = library.galleries if library is not None else ()
@@ -450,17 +430,20 @@ class EinkDisplayMediaPlayer(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator],
             )
             for name in names
         ]
-        children.extend(
-            BrowseMedia(
-                title=title,
-                media_class=MediaClass.DIRECTORY,
-                media_content_type="directory",
-                media_content_id=media_id,
-                can_play=False,
-                can_expand=True,
-            )
-            for title, media_id in (("Playlists", "playlists"), ("Home Assistant Media", "local_media"))
-        )
+        children.append(BrowseMedia(
+            title="Playlists",
+            media_class=MediaClass.DIRECTORY,
+            media_content_type="directory",
+            media_content_id="playlists",
+            can_play=False,
+            can_expand=True,
+        ))
+        try:
+            sources = await media_source.async_browse_media(self.hass, None)
+        except HomeAssistantError as err:
+            _LOGGER.warning("Could not list Home Assistant media sources: %s", err)
+        else:
+            children.extend(sources.children or ())
         return BrowseMedia(
             title="Media Browser",
             media_class=MediaClass.DIRECTORY,

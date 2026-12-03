@@ -58,6 +58,8 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 - Gallery and playlist management now uses the Library and its WebSocket API. The integration no longer registers the gallery and playlist actions. To replace `show_playlist` in an automation, call `media_player.play_media` on the frame with `media_content_type: playlist` and `media_content_id: "playlist:Family"` for a playlist named Family.
 
 ### Bug fixes
+- The frame’s media browser lists Home Assistant media sources next to its galleries and playlists.
+- The media player shows the active playlist name as its title. Automations can read the current photo path from `media_content_id`.
 - Photos selected from a Home Assistant media source work in the media player and upload action without extra allowlist entries.
 - Ripple previews loop while open and restart from the first frame when reopened.
 - Clear Screen reports a missing acknowledgement. Batch uploads require a distinct confirmation for every photo.
@@ -122,7 +124,7 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 - Automatic preview retries use a frame that is already reachable. Refresh library and Retry preview can wake it.
 
 ### Device information
-- Find Battery under Diagnostics. For automations that used the removed Current Image sensor, read the media player’s `media_title` attribute.
+- Find Battery under Diagnostics. For automations that used the removed Current Image sensor, read the media player’s `media_content_id` attribute.
 - Connectivity replaces the Device Info sensor. Update automations to use the new binary sensor. Bluetooth presence or recent successful Wi-Fi contact keeps the sensor available when Bluetooth tracking is enabled.
 - Find the firmware version, board model, and serial number on the device page. The standalone Firmware Version sensor is removed.
 
