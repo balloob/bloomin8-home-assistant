@@ -17,6 +17,27 @@ document.fonts.add(new FontFace(
   { weight: "100 900", display: "swap" },
 ));
 
+function scheduleFromDurations(items, hours) {
+  const secondsPerDay = 24 * SECONDS_PER_HOUR;
+  const durations = items.map(item => {
+    const seconds = Math.round(hours === "" ? item.duration : Number(hours) * SECONDS_PER_HOUR);
+    return Number.isFinite(seconds) && seconds > 0 ? seconds : DEFAULT_DURATION;
+  });
+  const total = durations.reduce((sum, seconds) => sum + seconds, 0);
+  const scale = Math.min(1, secondsPerDay / total);
+  let elapsed = 0;
+  let previous = -1;
+  return items.map((item, index) => {
+    // Leave one second for each remaining start when unequal durations need to fit in a day.
+    const earliest = Math.min(previous + 1, secondsPerDay - 1);
+    const latest = secondsPerDay - (items.length - index);
+    const start = Math.max(earliest, Math.min(Math.round(elapsed * scale), latest));
+    elapsed += durations[index];
+    previous = start;
+    return { ...item, time: new Date(start * 1000).toISOString().slice(11, 19) };
+  });
+}
+
 function scheduleOrder(items) {
   const slot = (item) => {
     const [hour, minute, second = "0"] = (item.time || "00:00:00").split(":");
@@ -514,7 +535,13 @@ class Bloomin8LibraryPanel extends LitElement {
 
   _changeDraft(changes) {
     const draft = { ...this._draft, ...changes };
-    if (draft.type === "time" && (changes.items || changes.type)) draft.items = scheduleOrder(draft.items);
+    if (draft.type === "time" && (changes.items || changes.type)) {
+      if (this._draft.type !== "time" || !this._draft.items.length) {
+        draft.items = scheduleFromDurations(draft.items, draft.hours);
+      } else {
+        draft.items = scheduleOrder(draft.items);
+      }
+    }
     this._draft = draft;
     this._dirty = true;
   }
