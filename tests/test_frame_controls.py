@@ -306,7 +306,13 @@ class FrameControlTests(IsolatedAsyncioTestCase):
         photos = []
         downloads = []
 
+        user_id = "ed69e941-c2d7-4888-aeb9-48d8890b278b"
+        asset_id = "2e94c203-50aa-4ad2-8e29-56dd74e0eff4"
+        source_id = f"media-source://immich/{user_id}|favorites||{asset_id}|photo.png|image/png"
+        proxy_path = f"/immich/{user_id}/{asset_id}/fullsize/image/png"
+
         async def download(request):
+            self.assertIn("authSig", request.query)
             downloads.append(request.path)
             response = web.StreamResponse(headers={"Content-Type": "image/png"})
             await response.prepare(request)
@@ -325,7 +331,7 @@ class FrameControlTests(IsolatedAsyncioTestCase):
             return response
 
         app = web.Application()
-        app.router.add_get("/immich/photo", download)
+        app.router.add_get(proxy_path, download)
         app.router.add_post("/upload", upload)
         server = await self.enterAsyncContext(TestServer(app))
         session = await self.enterAsyncContext(ClientSession())
@@ -338,21 +344,23 @@ class FrameControlTests(IsolatedAsyncioTestCase):
         entry.runtime_data.library.async_upload_image = client.upload_image
         player = EinkDisplayMediaPlayer(Mock(), hass, entry, "Frame")
         player._screen_width, player._screen_height = 480, 800
-        remote = str(server.make_url("/immich/photo"))
+        hass.data = {"http.auth": "content-user"}
+        hass.config.is_allowed_external_url.return_value = False
+        hass.config.is_allowed_path.return_value = True
         for local in (path, None):
             with (
                 patch.object(integration.media_source, "async_get_media_image", return_value=None),
                 patch.object(integration.media_source, "async_resolve_media",
-                             return_value=SimpleNamespace(path=local, url="/immich/photo")),
-                patch("custom_components.bloomin8_eink_canvas.media_input.async_process_play_media_url",
-                      return_value=remote) as sign,
+                             return_value=SimpleNamespace(path=local, url=proxy_path)),
+                patch("homeassistant.components.media_player.browse_media.get_url",
+                      return_value=str(server.make_url("/")).rstrip("/")) as base_url,
                 patch("custom_components.bloomin8_eink_canvas.media_input.async_get_clientsession",
                       return_value=session),
                 patch.object(client, "async_ensure_awake", return_value=True),
             ):
-                await player.async_play_media("image/png", "media-source://immich/photo")
-                self.assertEqual(sign.called, local is None)
-        self.assertEqual(downloads, ["/immich/photo"])
+                await player.async_play_media("image/png", source_id)
+                self.assertEqual(base_url.called, local is None)
+        self.assertEqual(downloads, [proxy_path])
         self.assertEqual(photos, [("JPEG", (480, 800))] * 2)
 
     async def test_play_image_entity_uses_a_snapshot(self):

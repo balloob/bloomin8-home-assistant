@@ -50,11 +50,11 @@ class MediaInputTests(IsolatedAsyncioTestCase):
         hass.config.is_allowed_path.return_value = False
         item = Mock(path=link, url="/api/image/serve/example/original")
         with self.assertRaises(ValueError):
-            await media_input.read_resolved_image(hass, item)
+            await media_input.read_resolved_image(hass, item, "media-source://image_upload/example")
         hass.config.is_allowed_path.assert_called_once_with(str(path))
 
         hass.config.is_allowed_path.return_value = True
-        self.assertEqual(await media_input.read_resolved_image(hass, item), b"photo")
+        self.assertEqual(await media_input.read_resolved_image(hass, item, "media-source://image_upload/example"), b"photo")
         with patch.object(media_input, "MAX_IMAGE_BYTES", 2), self.assertRaises(ValueError):
             media_input.read_local_image(hass, path)
 
@@ -66,9 +66,26 @@ class MediaInputTests(IsolatedAsyncioTestCase):
             patch.object(media_input, "async_get_clientsession") as session,
             self.assertRaises(ValueError),
         ):
-            await media_input.read_resolved_image(hass, item)
+            await media_input.read_resolved_image(hass, item, "media-source://image_upload/example")
         hass.config.is_allowed_external_url.assert_called_once_with(url)
         session.assert_not_called()
+
+    async def test_only_immich_photo_view_uses_signed_download(self):
+        proxy_path = "/immich/account/asset/fullsize/image/jpeg"
+        hass = Mock()
+        hass.config.is_allowed_external_url.return_value = False
+        with (
+            patch.object(media_input, "async_process_play_media_url", side_effect=lambda _, path: f"https://home.example{path}"),
+            patch.object(media_input, "async_get_clientsession") as session,
+        ):
+            for source, url in [
+                ("immich", f"https://external.example{proxy_path}"),
+                ("immich", "/api/image/serve/example/original"),
+                ("other", proxy_path),
+            ]:
+                with self.subTest(source=source, url=url), self.assertRaises(ValueError):
+                    await media_input.read_resolved_image(hass, Mock(path=None, url=url), f"media-source://{source}/asset")
+            session.assert_not_called()
 
     async def test_disallowed_sources_and_unreadable_images_share_one_error(self):
         hass = Mock(async_add_executor_job=AsyncMock(side_effect=lambda fn, *args: fn(*args)))

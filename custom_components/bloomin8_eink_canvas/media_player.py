@@ -344,7 +344,7 @@ class EinkDisplayMediaPlayer(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator],
             if snapshot is not None:
                 return snapshot.content
             item = await media_source.async_resolve_media(self.hass, media_id, self.entity_id)
-            return await read_resolved_image(self.hass, item)
+            return await read_resolved_image(self.hass, item, media_id)
 
         if media_id.startswith("/"):
             return await self.hass.async_add_executor_job(read_local_image, self.hass, Path(media_id))
