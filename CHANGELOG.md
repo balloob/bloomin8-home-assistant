@@ -7,10 +7,11 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 
 ## [Unreleased]
 
-- Upload and delete actions require an administrator and a frame target. Image files and URLs use Home Assistant’s allowlists, including sources resolved by the media picker. Wi-Fi setup identifies the Bluetooth recipient, and the integration verifies the frame before accepting a changed IP address.
+- Upload and delete actions require an administrator and a frame target. Direct file paths and URLs use Home Assistant’s allowlists. Wi-Fi setup identifies the Bluetooth recipient, and the integration verifies the frame before accepting a changed IP address.
 - Dashboard artwork now appears for photos the frame shows but does not list, such as photos sent from the BLOOMIN8 app. Home Assistant downloads the photo during **Refresh library** or after any read of an awake frame, without waking it. When the photo matches a Library photo, the media player’s new `library_photo` attribute names it and the Library marks it **Now showing**.
 
 ### Playlist editor
+- Switching to **Time of day** starts the first photo at 06:00 and spaces the others by their durations. Playlists longer than 18 hours fit proportionally between 06:00 and midnight.
 - The active photo and dashboard artwork now follow timer restarts after a Bluetooth wake. Home Assistant checks the photo over Wi-Fi after long playlist intervals.
 - New and renamed playlists require names without spaces. Existing playlists keep their names.
 - Failed playlist saves and deletes now check the frame before updating the cache. Gallery and photo deletes also check for confirmed removal. One unreadable playlist no longer prevents a library sync.
@@ -58,6 +59,9 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 - Gallery and playlist management now uses the Library and its WebSocket API. The integration no longer registers the gallery and playlist actions. To replace `show_playlist` in an automation, call `media_player.play_media` on the frame with `media_content_type: playlist` and `media_content_id: "playlist:Family"` for a playlist named Family.
 
 ### Bug fixes
+- The frame’s media browser lists Home Assistant media sources next to its galleries and playlists. The BLOOMIN8 logo identifies the frame folders.
+- The media player shows the active playlist name as its title. Automations can read the current photo path from `media_content_id`.
+- Photos selected from a Home Assistant media source work in the media player and upload action without extra allowlist entries.
 - Ripple previews loop while open and restart from the first frame when reopened.
 - Clear Screen reports a missing acknowledgement. Batch uploads require a distinct confirmation for every photo.
 - Skip raw dithered uploads when the frame is unreachable and report upload failures to the calling action.
@@ -121,7 +125,7 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 - Automatic preview retries use a frame that is already reachable. Refresh library and Retry preview can wake it.
 
 ### Device information
-- Find Battery under Diagnostics. For automations that used the removed Current Image sensor, read the media player’s `media_title` attribute.
+- Find Battery under Diagnostics. For automations that used the removed Current Image sensor, read the media player’s `media_content_id` attribute.
 - Connectivity replaces the Device Info sensor. Update automations to use the new binary sensor. Bluetooth presence or recent successful Wi-Fi contact keeps the sensor available when Bluetooth tracking is enabled.
 - Find the firmware version, board model, and serial number on the device page. The standalone Firmware Version sensor is removed.
 

@@ -307,7 +307,13 @@ class FrameControlTests(IsolatedAsyncioTestCase):
         photos = []
         downloads = []
 
+        user_id = "ed69e941-c2d7-4888-aeb9-48d8890b278b"
+        asset_id = "2e94c203-50aa-4ad2-8e29-56dd74e0eff4"
+        source_id = f"media-source://immich/{user_id}|favorites||{asset_id}|photo.png|image/png"
+        proxy_path = f"/immich/{user_id}/{asset_id}/fullsize/image/png"
+
         async def download(request):
+            self.assertIn("authSig", request.query)
             downloads.append(request.path)
             response = web.StreamResponse(headers={"Content-Type": "image/png"})
             await response.prepare(request)
@@ -326,7 +332,7 @@ class FrameControlTests(IsolatedAsyncioTestCase):
             return response
 
         app = web.Application()
-        app.router.add_get("/immich/photo", download)
+        app.router.add_get(proxy_path, download)
         app.router.add_post("/upload", upload)
         server = await self.enterAsyncContext(TestServer(app))
         session = await self.enterAsyncContext(ClientSession())
@@ -339,21 +345,23 @@ class FrameControlTests(IsolatedAsyncioTestCase):
         entry.runtime_data.library.async_upload_image = client.upload_image
         player = EinkDisplayMediaPlayer(Mock(), hass, entry, "Frame")
         player._screen_width, player._screen_height = 480, 800
-        remote = str(server.make_url("/immich/photo"))
+        hass.data = {"http.auth": "content-user"}
+        hass.config.is_allowed_external_url.return_value = False
+        hass.config.is_allowed_path.return_value = False
         for local in (path, None):
             with (
                 patch.object(integration.media_source, "async_get_media_image", return_value=None),
                 patch.object(integration.media_source, "async_resolve_media",
-                             return_value=SimpleNamespace(path=local, url="/immich/photo")),
-                patch("custom_components.bloomin8_eink_canvas.media_input.async_process_play_media_url",
-                      return_value=remote) as sign,
+                             return_value=SimpleNamespace(path=local, url=proxy_path)),
+                patch("homeassistant.components.media_player.browse_media.get_url",
+                      return_value=str(server.make_url("/")).rstrip("/")) as base_url,
                 patch("custom_components.bloomin8_eink_canvas.media_input.async_get_clientsession",
                       return_value=session),
                 patch.object(client, "async_ensure_awake", return_value=True),
             ):
-                await player.async_play_media("image/png", "media-source://immich/photo")
-                self.assertEqual(sign.called, local is None)
-        self.assertEqual(downloads, ["/immich/photo"])
+                await player.async_play_media("image/png", source_id)
+                self.assertEqual(base_url.called, local is None)
+        self.assertEqual(downloads, [proxy_path])
         self.assertEqual(photos, [("JPEG", (480, 800))] * 2)
 
     async def test_play_image_entity_uses_a_snapshot(self):
@@ -417,10 +425,19 @@ class FrameControlTests(IsolatedAsyncioTestCase):
         coordinator.cached_playlists = Mock(return_value=[{"name": name}])
         coordinator.cached_playlist = Mock(return_value={"list": [None, *({"name": path} for path in paths)]})
 
-        root = await player.async_browse_media()
+        source = Mock(media_content_id="media-source://camera")
+        with patch.object(integration.media_source, "async_browse_media", return_value=Mock(children=[source])) as browse:
+            root = await player.async_browse_media()
+            browse.assert_awaited_once_with(player.hass, None)
+            self.assertEqual([item.media_content_id for item in root.children], ["gallery:default", "playlists", source.media_content_id])
+            await player.async_browse_media("directory", root.children[-1].media_content_id)
+            self.assertEqual(browse.await_args.args, (player.hass, source.media_content_id))
+        logo = f"/api/brands/integration/{integration.DOMAIN}/logo.png"
+        self.assertEqual([child.thumbnail for child in root.children[:2]], [logo, logo])
         folder = next(item for item in root.children if item.title == "Playlists")
         coordinator.cached_playlists.assert_not_called()
         playlists = await player.async_browse_media(folder.media_content_type, folder.media_content_id)
+        self.assertEqual(playlists.thumbnail, logo)
         (item,) = playlists.children
         self.assertTrue(item.can_play)
         self.assertTrue(item.can_expand)
@@ -477,10 +494,11 @@ class FrameControlTests(IsolatedAsyncioTestCase):
         )
         player = EinkDisplayMediaPlayer(coordinator, Mock(), entry, "Frame")
 
-        root, gallery = await asyncio.gather(
-            player.async_browse_media(),
-            player.async_browse_media(media_content_id="gallery:default"),
-        )
+        with patch.object(integration.media_source, "async_browse_media", side_effect=HomeAssistantError("unavailable")):
+            root, gallery = await asyncio.gather(
+                player.async_browse_media(),
+                player.async_browse_media(media_content_id="gallery:default"),
+            )
         self.assertEqual(root.children[0].title, "Default gallery")
         self.assertEqual([item.media_content_id for item in gallery.children], [photo])
         self.assertIsNone(gallery.children[0].thumbnail)

@@ -40,7 +40,7 @@ class MediaInputTests(IsolatedAsyncioTestCase):
         with self.assertRaises(UnidentifiedImageError):
             media_input.open_image(data.getvalue())
 
-    async def test_resolved_media_uses_home_assistant_allowlists(self):
+    async def test_resolved_path_takes_priority_over_url(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         path = root / "original"
         path.write_bytes(b"photo")
@@ -49,26 +49,34 @@ class MediaInputTests(IsolatedAsyncioTestCase):
         hass = Mock(async_add_executor_job=AsyncMock(side_effect=lambda fn, *args: fn(*args)))
         hass.config.is_allowed_path.return_value = False
         item = Mock(path=link, url="/api/image/serve/example/original")
-        with self.assertRaises(ValueError):
+        self.assertEqual(await media_input.read_resolved_image(hass, item), b"photo")
+        hass.config.is_allowed_path.assert_not_called()
+        with patch.object(media_input, "MAX_IMAGE_BYTES", 2), self.assertRaises(ValueError):
             await media_input.read_resolved_image(hass, item)
+        with self.assertRaises(ValueError):
+            media_input.read_local_image(hass, link)
         hass.config.is_allowed_path.assert_called_once_with(str(path))
 
-        hass.config.is_allowed_path.return_value = True
-        self.assertEqual(await media_input.read_resolved_image(hass, item), b"photo")
-        with patch.object(media_input, "MAX_IMAGE_BYTES", 2), self.assertRaises(ValueError):
-            media_input.read_local_image(hass, path)
-
-        item.path = None
-        url = "https://home.example/api/image/serve/example/original?authSig=test"
+    async def test_resolved_external_url_does_not_require_an_allowlist_entry(self):
+        hass = Mock()
         hass.config.is_allowed_external_url.return_value = False
+        url = "https://photos.example/photo.jpg"
         with (
-            patch.object(media_input, "async_process_play_media_url", return_value=url),
+            patch.object(media_input, "async_process_play_media_url") as sign,
             patch.object(media_input, "async_get_clientsession") as session,
-            self.assertRaises(ValueError),
         ):
-            await media_input.read_resolved_image(hass, item)
-        hass.config.is_allowed_external_url.assert_called_once_with(url)
-        session.assert_not_called()
+            session.return_value.get.return_value.__aenter__.return_value = set_body(Mock(status=200), b"photo")
+            self.assertEqual(await media_input.read_resolved_image(hass, Mock(path=None, url=url)), b"photo")
+            hass.config.is_allowed_external_url.assert_not_called()
+            sign.assert_not_called()
+            get = session.return_value.get
+            self.assertEqual(str(get.call_args.args[0]), url)
+            self.assertFalse(get.call_args.kwargs["allow_redirects"])
+            with self.assertRaises(ValueError):
+                await media_input.download_image(hass, url)
+            with self.assertRaises(ValueError):
+                await media_input.read_resolved_image(hass, Mock(path=None, url="file:///photo.jpg"))
+            get.assert_called_once()
 
     async def test_disallowed_sources_and_unreadable_images_share_one_error(self):
         hass = Mock(async_add_executor_job=AsyncMock(side_effect=lambda fn, *args: fn(*args)))

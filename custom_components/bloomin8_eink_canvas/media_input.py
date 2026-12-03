@@ -47,6 +47,10 @@ def read_local_image(hass: HomeAssistant, path: Path) -> bytes:
     path = path.resolve(strict=True)
     if not hass.config.is_allowed_path(str(path)):
         raise ValueError("Image unavailable")
+    return _read_image_file(path)
+
+
+def _read_image_file(path: Path) -> bytes:
     if not path.is_file() or path.stat().st_size > MAX_IMAGE_BYTES:
         raise ValueError("Image unavailable")
     with path.open("rb") as file:
@@ -58,12 +62,16 @@ def read_local_image(hass: HomeAssistant, path: Path) -> bytes:
 
 async def download_image(hass: HomeAssistant, url: str) -> bytes:
     parsed = URL(url)
-    if parsed.scheme not in ("http", "https") or not parsed.host or parsed.user is not None:
-        raise ValueError("Image unavailable")
     if not hass.config.is_allowed_external_url(str(parsed)):
         raise ValueError("Image unavailable")
+    return await _fetch_image(hass, parsed)
+
+
+async def _fetch_image(hass: HomeAssistant, url: URL) -> bytes:
+    if url.scheme not in ("http", "https") or not url.host or url.user is not None:
+        raise ValueError("Image unavailable")
     async with async_get_clientsession(hass).get(
-        parsed, allow_redirects=False, auto_decompress=False,
+        url, allow_redirects=False, auto_decompress=False,
         headers={"Accept-Encoding": "identity"}, timeout=aiohttp.ClientTimeout(total=30),
     ) as response:
         if response.status != 200:
@@ -73,7 +81,7 @@ async def download_image(hass: HomeAssistant, url: str) -> bytes:
 
 async def read_resolved_image(hass: HomeAssistant, item: PlayMedia) -> bytes:
     if item.path is not None:
-        return await hass.async_add_executor_job(read_local_image, hass, item.path)
+        return await hass.async_add_executor_job(_read_image_file, item.path)
     relative = item.url.startswith("/") and not item.url.startswith("//") and "\\" not in item.url
     url = async_process_play_media_url(hass, item.url) if relative else item.url
-    return await download_image(hass, url)
+    return await _fetch_image(hass, URL(url))
