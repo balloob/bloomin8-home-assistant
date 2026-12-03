@@ -18,20 +18,21 @@ document.fonts.add(new FontFace(
 ));
 
 function scheduleFromDurations(items, hours) {
-  const secondsPerDay = 24 * SECONDS_PER_HOUR;
+  const firstStart = 6 * SECONDS_PER_HOUR;
+  const midnight = 24 * SECONDS_PER_HOUR;
   const durations = items.map(item => {
     const seconds = Math.round(hours === "" ? item.duration : Number(hours) * SECONDS_PER_HOUR);
     return Number.isFinite(seconds) && seconds > 0 ? seconds : DEFAULT_DURATION;
   });
   const total = durations.reduce((sum, seconds) => sum + seconds, 0);
-  const scale = Math.min(1, secondsPerDay / total);
+  const scale = Math.min(1, (midnight - firstStart) / total);
   let elapsed = 0;
-  let previous = -1;
+  let previous = firstStart - 1;
   return items.map((item, index) => {
     // Leave one second for each remaining start when unequal durations need to fit in a day.
-    const earliest = Math.min(previous + 1, secondsPerDay - 1);
-    const latest = secondsPerDay - (items.length - index);
-    const start = Math.max(earliest, Math.min(Math.round(elapsed * scale), latest));
+    const earliest = Math.min(previous + 1, midnight - 1);
+    const latest = midnight - (items.length - index);
+    const start = Math.max(earliest, Math.min(firstStart + Math.round(elapsed * scale), latest));
     elapsed += durations[index];
     previous = start;
     return { ...item, time: new Date(start * 1000).toISOString().slice(11, 19) };
