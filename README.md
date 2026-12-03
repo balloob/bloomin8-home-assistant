@@ -95,7 +95,7 @@ Playing a photo from Home Assistant Media uploads it and requests display in the
 
 Upload and delete actions require an administrator and an explicit frame target. You can target frame entities, devices, or areas. The default gallery is `default`.
 
-Select an Immich photo in the media picker to display it on the frame. Home Assistant serves the photo through its signed Immich media URL. No allowlist entry is needed for this route. BLOOMIN8 uses Home Assistant’s allowlists for file paths and external URLs. Home Assistant includes configured media directories automatically. For picker uploads stored in the `image` directory under your Home Assistant configuration, add that directory to `allowlist_external_dirs`. For URL sources, allow the final URL or its prefix in `allowlist_external_urls`. [Home Assistant allowlist settings](https://www.home-assistant.io/integrations/homeassistant/#allowlist_external_dirs)
+To use images from external directories or URLs, [configure the Home Assistant allowlists](https://www.home-assistant.io/integrations/homeassistant/#allowlist_external_dirs).
 
 | Action | Parameters |
 | --- | --- |
