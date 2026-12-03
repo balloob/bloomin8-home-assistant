@@ -46,6 +46,7 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+_FRAME_FOLDER_LOGO = f"/api/brands/integration/{DOMAIN}/logo.png"
 _PLAYLIST_ITEM_PREFIX = "playlist-item:"
 _CAMERA_MEDIA_PREFIX = "media-source://camera/"
 
@@ -425,6 +426,7 @@ class EinkDisplayMediaPlayer(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator],
                 media_class=MediaClass.DIRECTORY,
                 media_content_type="directory",
                 media_content_id=f"gallery:{name}",
+                thumbnail=_FRAME_FOLDER_LOGO,
                 can_play=False,
                 can_expand=True,
             )
@@ -435,6 +437,7 @@ class EinkDisplayMediaPlayer(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator],
             media_class=MediaClass.DIRECTORY,
             media_content_type="directory",
             media_content_id="playlists",
+            thumbnail=_FRAME_FOLDER_LOGO,
             can_play=False,
             can_expand=True,
         ))
@@ -467,6 +470,7 @@ class EinkDisplayMediaPlayer(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator],
             media_class=MediaClass.DIRECTORY,
             media_content_type="directory",
             media_content_id=f"gallery:{gallery_name}",
+            thumbnail=_FRAME_FOLDER_LOGO,
             can_play=False,
             can_expand=True,
             children=children,
@@ -479,6 +483,7 @@ class EinkDisplayMediaPlayer(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator],
             media_class=MediaClass.DIRECTORY,
             media_content_type="directory",
             media_content_id="playlists",
+            thumbnail=_FRAME_FOLDER_LOGO,
             can_play=False,
             can_expand=True,
             children=[_playlist_media(playlist["name"]) for playlist in playlists],

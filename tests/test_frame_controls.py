@@ -431,9 +431,12 @@ class FrameControlTests(IsolatedAsyncioTestCase):
             self.assertEqual([item.media_content_id for item in root.children], ["gallery:default", "playlists", source.media_content_id])
             await player.async_browse_media("directory", root.children[-1].media_content_id)
             self.assertEqual(browse.await_args.args, (player.hass, source.media_content_id))
+        logo = f"/api/brands/integration/{integration.DOMAIN}/logo.png"
+        self.assertEqual([child.thumbnail for child in root.children[:2]], [logo, logo])
         folder = next(item for item in root.children if item.title == "Playlists")
         coordinator.cached_playlists.assert_not_called()
         playlists = await player.async_browse_media(folder.media_content_type, folder.media_content_id)
+        self.assertEqual(playlists.thumbnail, logo)
         (item,) = playlists.children
         self.assertTrue(item.can_play)
         self.assertTrue(item.can_expand)
