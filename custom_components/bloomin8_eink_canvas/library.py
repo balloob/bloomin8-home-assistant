@@ -49,6 +49,7 @@ class FrameLibrary:
         self.synced = False
         # A photo the frame shows but does not list, such as one sent from the BLOOMIN8 app.
         self.shown: dict[str, Any] | None = None
+        self._preview_wake_path: str | None = None
 
     async def async_load(self) -> None:
         if cached := await self._store.async_load():
@@ -56,6 +57,7 @@ class FrameLibrary:
             self.synced = cached["synced"]
             self._gallery_titles = cached.get("gallery_titles", {})
             self.shown = cached.get("shown")
+            self._preview_wake_path = cached.get("preview_wake_path")
 
     def gallery_title(self, name: str) -> str:
         return self._gallery_titles.get(name, "Default gallery" if name == "default" else name)
@@ -88,10 +90,23 @@ class FrameLibrary:
         """Return whether the photo on screen still needs a preview or a library match."""
         if not _is_gallery_path(path):
             return False
+        if self._preview_wake_path is not None and path != self._preview_wake_path:
+            return True
         if (listed := self._image_entry(path)) is not None:
             return not listed.get("preview") or self.shown is not None
         shown = self._shown_entry(path)
         return shown is None or not shown.get("preview") or shown.get("match") != self._find_match(path, shown)
+
+    async def async_claim_preview_wake(self, path: str) -> bool:
+        async with self._lock:
+            if not _is_gallery_path(path) or self.image(path).get("preview") or self._preview_wake_path == path:
+                return False
+            if await self._api.async_is_reachable():
+                return False
+            # Persist before sending Bluetooth so a restart cannot repeat the wake.
+            self._preview_wake_path = path
+            await self._async_save()
+            return True
 
     def _find_match(self, path: str, shown: dict[str, Any]) -> str | None:
         """Find a listed photo with the same picture, preferring the same file size and gallery."""
@@ -115,6 +130,9 @@ class FrameLibrary:
         if not _is_gallery_path(path):
             return False
         async with self._lock:
+            if self._preview_wake_path is not None and self._preview_wake_path != path:
+                self._preview_wake_path = None
+                await self._async_save()
             if (listed := self._image_entry(path)) is not None:
                 changed = self.shown is not None
                 self.shown = None
@@ -166,7 +184,7 @@ class FrameLibrary:
     async def _async_save(self) -> None:
         await self._store.async_save({
             "galleries": self.galleries, "synced": self.synced, "gallery_titles": self._gallery_titles,
-            "shown": self.shown,
+            "shown": self.shown, "preview_wake_path": self._preview_wake_path,
         })
         keys = {
             image["preview"]
@@ -285,6 +303,8 @@ class FrameLibrary:
                 preview_keys = await self._hass.async_add_executor_job(
                     lambda: {path.stem for path in self._directory.glob("*.jpg")}
                 )
+                if self.shown and self.shown.get("preview") not in preview_keys:
+                    self.shown = None
                 for gallery, images in updated.items():
                     previous = self.galleries.get(gallery, {})
                     for name, image in images.items():

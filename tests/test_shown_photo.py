@@ -4,7 +4,7 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 from PIL import Image
 
@@ -132,6 +132,70 @@ class ShownPhotoLibraryTests(IsolatedAsyncioTestCase):
         self.store.async_save.assert_not_awaited()
         self.api.async_ensure_awake.assert_not_awaited()
 
+    async def test_refresh_repairs_missing_unlisted_preview(self):
+        self.api.get_image_bytes.return_value = _jpeg()
+        await self.cache.async_match_shown_photo(SHOWN)
+        next(self.directory.rglob("*.jpg")).unlink()
+        self.api.get_galleries.return_value = []
+        coordinator = Mock(data={"image": SHOWN}, last_contact_success=True,
+                           async_refresh=AsyncMock(), async_refresh_playlists=AsyncMock())
+        runtime = RuntimeData("frame", self.api, coordinator, self.cache)
+        await runtime.async_refresh_library()
+        self.assertIsNotNone(await self.cache.async_get_preview(SHOWN))
+        self.assertEqual(self.api.get_image_bytes.await_count, 2)
+        self.api.async_ensure_awake.assert_awaited_once_with()  # The manual refresh itself.
+
+    async def test_failed_wake_survives_restart_until_another_photo_is_confirmed(self):
+        self.api.get_image_bytes.return_value = None
+        self.api.async_is_reachable.return_value = False
+        coordinator = Mock(data={"image": SHOWN}, last_contact_success=True)
+        runtime = RuntimeData("frame", self.api, coordinator, self.cache)
+
+        async def failed_wake():
+            self.assertEqual(self.store.async_save.call_args.args[0]["preview_wake_path"], SHOWN)
+            return False
+
+        self.api.async_ensure_awake.side_effect = failed_wake
+        await runtime.async_sync_shown_photo()
+        self.store.async_load.return_value = self.store.async_save.call_args.args[0]
+        restored = library.FrameLibrary(self.hass, self.api, "frame")
+        await restored.async_load()
+        runtime = RuntimeData("frame", self.api, coordinator, restored)
+        await runtime.async_sync_shown_photo()
+        coordinator.data = {"image": LISTED, "playback_estimated": True}
+        await runtime.async_sync_shown_photo()
+        coordinator.data = {"image": SHOWN}
+        await runtime.async_sync_shown_photo()
+        self.api.async_ensure_awake.assert_awaited_once_with()
+        coordinator.data = {"image": LISTED}
+        self.api.get_image_bytes.return_value = _jpeg()
+        await runtime.async_sync_shown_photo()
+        coordinator.data = {"image": SHOWN}
+        self.api.get_image_bytes.return_value = None
+        await runtime.async_sync_shown_photo()
+        self.assertEqual(self.api.async_ensure_awake.await_count, 2)
+
+    async def test_successful_wake_reads_current_photo_before_downloading(self):
+        self.api.async_is_reachable.return_value = False
+        self.api.get_image_bytes.side_effect = [None, _jpeg()]
+        self.api.async_ensure_awake.return_value = True
+        coordinator = Mock(data={"image": SHOWN}, last_contact_success=True)
+        coordinator.async_refresh = AsyncMock(side_effect=lambda: setattr(coordinator, "data", {"image": LISTED}))
+        runtime = RuntimeData("frame", self.api, coordinator, self.cache)
+        await runtime.async_sync_shown_photo()
+        self.assertEqual(self.api.get_image_bytes.await_args_list, [call(SHOWN, wake=False), call(LISTED, wake=False)])
+        self.api.async_ensure_awake.assert_awaited_once_with()
+        self.assertIsNotNone(await self.cache.async_get_preview(LISTED))
+
+    async def test_reachable_frame_with_unreadable_image_does_not_use_wake(self):
+        coordinator = Mock(data={"image": SHOWN}, last_contact_success=True)
+        self.api.get_image_bytes.return_value = None
+        self.api.async_is_reachable.return_value = True
+        runtime = RuntimeData("frame", self.api, coordinator, self.cache)
+        await runtime.async_sync_shown_photo()
+        self.api.async_ensure_awake.assert_not_awaited()
+        self.store.async_save.assert_not_awaited()
+
     async def test_media_player_shows_the_preview_and_names_the_library_copy(self):
         raw = _jpeg()
         await self._list(raw)
@@ -153,13 +217,15 @@ class ShownPhotoRuntimeTests(IsolatedAsyncioTestCase):
     def setUp(self):
         self.library = Mock(
             async_match_shown_photo=AsyncMock(return_value=True), async_refresh=AsyncMock(return_value=0),
+            async_claim_preview_wake=AsyncMock(return_value=False),
         )
         self.library.shown_photo_pending.return_value = True
         self.coordinator = Mock(
             data={"image": SHOWN}, last_contact_success=True, last_successful_update=dt_util.utcnow(),
             async_refresh=AsyncMock(), async_refresh_playlists=AsyncMock(),
         )
-        self.api = Mock(max_idle_seconds=60)
+        self.api = AsyncMock(max_idle_seconds=60)
+        self.api.async_is_reachable.return_value = True
         self.runtime = RuntimeData("frame", self.api, self.coordinator, library=self.library)
 
     async def test_library_refresh_reads_the_frame_and_matches_the_photo(self):
@@ -196,7 +262,7 @@ class ShownPhotoRuntimeTests(IsolatedAsyncioTestCase):
         self.library.shown_photo_pending.return_value = False
         self.assertFalse(self.runtime.shown_photo_pending())
 
-    async def test_pending_is_false_while_a_match_runs(self):
+    async def test_change_during_download_processes_latest_photo(self):
         started, release = asyncio.Event(), asyncio.Event()
 
         async def match(_path):
@@ -207,10 +273,11 @@ class ShownPhotoRuntimeTests(IsolatedAsyncioTestCase):
         self.library.async_match_shown_photo.side_effect = match
         task = asyncio.create_task(self.runtime.async_sync_shown_photo())
         await started.wait()
+        self.coordinator.data = {"image": LISTED}
         self.assertFalse(self.runtime.shown_photo_pending())
         release.set()
         await task
-        self.assertTrue(self.runtime.shown_photo_pending())
+        self.assertEqual(self.library.async_match_shown_photo.await_args_list, [call(SHOWN), call(LISTED)])
 
     async def test_frame_read_starts_a_background_match(self):
         hass = Mock(data={})
