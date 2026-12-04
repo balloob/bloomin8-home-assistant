@@ -11,7 +11,7 @@ import logging
 import re
 import unicodedata
 from urllib.parse import urlparse
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from PIL import Image, ImageOps
@@ -26,6 +26,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er, 
 from homeassistant.helpers.service import async_extract_config_entry_ids, async_register_admin_service
 from homeassistant.helpers.storage import Store
 import homeassistant.helpers.config_validation as cv
+from homeassistant.util import dt as dt_util
 
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
 
@@ -70,6 +71,47 @@ class RuntimeData:
     coordinator: EinkCanvasDeviceInfoCoordinator
     library: FrameLibrary | None = None
     _library_sync_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
+    _shown_photo_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
+
+    def shown_photo_pending(self) -> bool:
+        """Return whether a fresh frame read reports a photo that still needs a preview or match."""
+        if self.library is None or self._shown_photo_lock.locked() or (path := self._confirmed_photo()) is None:
+            return False
+        # Local library notifications can also reach this listener.
+        last = self.coordinator.last_successful_update
+        if not isinstance(last, datetime):
+            return False
+        if dt_util.utcnow() - last > timedelta(seconds=max(self.api_client.max_idle_seconds, 10)):
+            return False
+        return self.library.shown_photo_pending(path)
+
+    def _confirmed_photo(self) -> str | None:
+        data = self.coordinator.data or {}
+        if not self.coordinator.last_contact_success or data.get("playback_estimated"):
+            return None
+        path = data.get("image")
+        return path if isinstance(path, str) else None
+
+    async def async_sync_shown_photo(self, *, read_frame: bool = False) -> None:
+        """Cache the latest confirmed photo, even if it changes during the download."""
+        library = self.library
+        if library is None:
+            return
+        async with self._shown_photo_lock:
+            if read_frame:
+                await self.coordinator.async_refresh()
+            while (path := self._confirmed_photo()) is not None:
+                await library.async_match_shown_photo(path)
+                if (
+                    path == self._confirmed_photo()
+                    and await library.async_claim_preview_wake(path)
+                    and path == self._confirmed_photo()
+                    and await self.api_client.async_ensure_awake()
+                ):
+                    await self.coordinator.async_refresh()
+                    continue
+                if path == self._confirmed_photo():
+                    return
 
     async def async_initialize_library(self, hass: HomeAssistant, entry: EinkCanvasConfigEntry) -> None:
         library = self.library
@@ -104,6 +146,8 @@ class RuntimeData:
                 return await self.library.async_cache_missing_previews()
             missing = await self.library.async_refresh(wake=wake)
             await self.coordinator.async_refresh_playlists()
+            # The refresh left the frame awake, so reading the photo on screen needs no wake.
+            await self.async_sync_shown_photo(read_frame=True)
             return missing
 
 
@@ -292,6 +336,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: EinkCanvasConfigEntry) -
                 hass.config_entries.async_update_entry(entry, unique_id=mac, data={**entry.data, CONF_MAC_ADDRESS: mac})
                 hass.config_entries.async_schedule_reload(entry.entry_id)
             _register_frame(coordinator.data)
+            if runtime_data.shown_photo_pending():
+                # Fetch the artwork outside the coordinator listener.
+                entry.async_create_background_task(
+                    hass, runtime_data.async_sync_shown_photo(), "BLOOMIN8 shown photo", eager_start=False
+                )
 
     entry.async_on_unload(coordinator.async_add_listener(_on_coordinator_update))
 

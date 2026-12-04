@@ -39,6 +39,7 @@ This file is guidance for coding agents (and humans) working on this repository.
 - Serve the library, browser thumbnails, and media player artwork from Home Assistant storage.
 - Wake the frame if needed for the first sync when someone opens the frame in the media browser or the admin panel. The media browser can show the saved index while previews download in the background.
 - Background sync and automatic preview retries use a frame that is already reachable. Consider background sync at most once per 24 hours, when the frame has already been seen awake.
+- For missing artwork, try Wi-Fi first. If the frame has gone to sleep, allow one automatic Bluetooth wake per confirmed photo change. Persist the attempt before waking. A playlist estimate must never trigger this wake.
 - **Refresh library** and **Retry preview** can wake the frame to read library data. Reuse a saved preview unless the file changed or its preview is missing.
 
 ## Development & validation checklist

@@ -8,7 +8,7 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any
+from typing import Any, TypeGuard
 
 from PIL import Image
 
@@ -26,6 +26,13 @@ _PAGE_SIZE = 100
 _PREVIEW_BATCH_SIZE = 3
 
 
+def _is_gallery_path(path: object) -> TypeGuard[str]:
+    if not isinstance(path, str):
+        return False
+    parts = path.split("/")
+    return len(parts) == 4 and parts[:2] == ["", "gallerys"] and all(map(is_path_segment, parts[2:]))
+
+
 class FrameLibrary:
     def __init__(
         self, hass: HomeAssistant, api: EinkCanvasApiClient, entry_id: str,
@@ -40,24 +47,114 @@ class FrameLibrary:
         self.galleries: dict[str, dict[str, dict[str, Any]]] = {}
         self._gallery_titles: dict[str, str] = {}
         self.synced = False
+        # A photo the frame shows but does not list, such as one sent from the BLOOMIN8 app.
+        self.shown: dict[str, Any] | None = None
+        self._preview_wake_path: str | None = None
 
     async def async_load(self) -> None:
         if cached := await self._store.async_load():
             self.galleries = cached["galleries"]
             self.synced = cached["synced"]
             self._gallery_titles = cached.get("gallery_titles", {})
+            self.shown = cached.get("shown")
+            self._preview_wake_path = cached.get("preview_wake_path")
 
     def gallery_title(self, name: str) -> str:
         return self._gallery_titles.get(name, "Default gallery" if name == "default" else name)
 
     def image(self, path: str) -> dict[str, Any]:
-        return self._image_entry(path) or {}
+        return self._image_entry(path) or self._shown_entry(path) or {}
 
     def _image_entry(self, path: str) -> dict[str, Any] | None:
         parts = path.split("/")
         if len(parts) == 4 and parts[:2] == ["", "gallerys"]:
             return self.galleries.get(parts[2], {}).get(parts[3])
         return None
+
+    def _shown_entry(self, path: str) -> dict[str, Any] | None:
+        return self.shown if self.shown is not None and self.shown.get("path") == path else None
+
+    def library_photo(self, path: str | None) -> str | None:
+        """Return the library photo on screen, even when the frame shows it under another file name."""
+        if not isinstance(path, str):
+            return None
+        if self._image_entry(path) is not None:
+            return path
+        if (shown := self._shown_entry(path)) is not None:
+            match = shown.get("match")
+            if isinstance(match, str) and self._image_entry(match) is not None:
+                return match
+        return None
+
+    def shown_photo_pending(self, path: str | None) -> bool:
+        """Return whether the photo on screen still needs a preview or a library match."""
+        if not _is_gallery_path(path):
+            return False
+        if self._preview_wake_path is not None and path != self._preview_wake_path:
+            return True
+        if (listed := self._image_entry(path)) is not None:
+            return not listed.get("preview") or self.shown is not None
+        shown = self._shown_entry(path)
+        return shown is None or not shown.get("preview") or shown.get("match") != self._find_match(path, shown)
+
+    async def async_claim_preview_wake(self, path: str) -> bool:
+        async with self._lock:
+            if not _is_gallery_path(path) or self.image(path).get("preview") or self._preview_wake_path == path:
+                return False
+            if await self._api.async_is_reachable():
+                return False
+            # Persist before sending Bluetooth so a restart cannot repeat the wake.
+            self._preview_wake_path = path
+            await self._async_save()
+            return True
+
+    def _find_match(self, path: str, shown: dict[str, Any]) -> str | None:
+        """Find a listed photo with the same picture, preferring the same file size and gallery."""
+        key = shown.get("preview")
+        gallery = path.split("/")[2]
+        matches = sorted(
+            (image.get("size") != shown.get("size"), name != gallery, f"/gallerys/{name}/{filename}")
+            for name, images in self.galleries.items()
+            for filename, image in images.items()
+            if key and image.get("preview") == key
+        )
+        return matches[0][2] if matches else None
+
+    async def async_match_shown_photo(self, path: str | None) -> bool:
+        """Save a preview of the photo on screen and match it to the library. Never wakes the frame.
+
+        The BLOOMIN8 app can show a photo under a file name that the gallery list does not
+        include. Identical files produce identical previews, so the preview's content hash
+        finds the listed copy.
+        """
+        if not _is_gallery_path(path):
+            return False
+        async with self._lock:
+            if self._preview_wake_path is not None and self._preview_wake_path != path:
+                self._preview_wake_path = None
+                await self._async_save()
+            if (listed := self._image_entry(path)) is not None:
+                changed = self.shown is not None
+                self.shown = None
+                if not listed.get("preview") and (raw := await self._api.get_image_bytes(path, wake=False)):
+                    changed = await self._async_cache_preview(path, listed, raw=raw) or changed
+            elif (shown := self._shown_entry(path)) is not None and shown.get("preview"):
+                match = self._find_match(path, shown)
+                changed = shown.get("match") != match
+                shown["match"] = match
+            else:
+                raw = await self._api.get_image_bytes(path, wake=False)
+                if not raw:
+                    return False
+                shown = {"path": path, "size": len(raw)}
+                if not await self._async_cache_preview(path, shown, raw=raw):
+                    return False
+                shown["match"] = self._find_match(path, shown)
+                self.shown = shown
+                changed = True
+            if changed:
+                await self._async_save()
+            return changed
 
     async def async_get_preview(self, path: str) -> bytes | None:
         if not (key := self.image(path).get("preview")):
@@ -87,6 +184,7 @@ class FrameLibrary:
     async def _async_save(self) -> None:
         await self._store.async_save({
             "galleries": self.galleries, "synced": self.synced, "gallery_titles": self._gallery_titles,
+            "shown": self.shown, "preview_wake_path": self._preview_wake_path,
         })
         keys = {
             image["preview"]
@@ -94,6 +192,8 @@ class FrameLibrary:
             for image in images.values()
             if image.get("preview")
         }
+        if self.shown is not None and self.shown.get("preview"):
+            keys.add(self.shown["preview"])
         await self._hass.async_add_executor_job(self._remove_unused_previews, keys)
         if self._on_change is not None:
             self._on_change()
@@ -203,6 +303,8 @@ class FrameLibrary:
                 preview_keys = await self._hass.async_add_executor_job(
                     lambda: {path.stem for path in self._directory.glob("*.jpg")}
                 )
+                if self.shown and self.shown.get("preview") not in preview_keys:
+                    self.shown = None
                 for gallery, images in updated.items():
                     previous = self.galleries.get(gallery, {})
                     for name, image in images.items():
