@@ -11,6 +11,7 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 - Dashboard artwork now appears for photos the frame shows but does not list, such as photos sent from the BLOOMIN8 app. If the frame falls asleep before Home Assistant caches the preview, Home Assistant tries one Bluetooth wake per confirmed photo change. When the photo matches a Library photo, the media player’s new `library_photo` attribute names it and the Library marks it **Now showing**.
 
 ### Playlist editor
+- The editor shows a drag-to-reorder hint below photos in fixed-duration playlists.
 - Switching to **Time of day** starts the first photo at 06:00 and spaces the others by their durations. Playlists longer than 18 hours fit proportionally between 06:00 and midnight.
 - The active photo and dashboard artwork now follow timer restarts after a Bluetooth wake. Home Assistant checks the photo over Wi-Fi after long playlist intervals.
 - New and renamed playlists require names without spaces. Existing playlists keep their names.

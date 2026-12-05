@@ -490,6 +490,7 @@ fieldset { margin: 0; padding: 0; border: none; min-width: 0; }
 .settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); gap: 12px; }
 .settings input, .settings select { display: block; width: 100%; margin-top: 4px; }
 .playlist-grid { margin: 16px 0 0; padding: 0; list-style: none; }
+.playlist-reorder-hint { margin: 8px 0 0; color: var(--muted-foreground); font-size: 13px; }
 .playlist-grid .thumbnail { aspect-ratio: 1; }
 .schedule-list > .image {
   grid-column: 1 / -1;

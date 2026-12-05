@@ -1847,6 +1847,7 @@ class Bloomin8LibraryPanel extends LitElement {
   _renderEditor() {
     const draft = this._draft;
     const removal = this._playlistRemoval;
+    const sortable = !removal && draft.type !== "time" && draft.items.length > 1;
     return html`
       <section>
         <div class="section-header">
@@ -1883,9 +1884,10 @@ class Bloomin8LibraryPanel extends LitElement {
                 </label>`}
             </div>`}
             ${draft.items.length ? html`
-              <ol class="image-grid playlist-grid ${draft.type === "time" ? "schedule-list" : ""} ${removal || draft.type === "time" ? "" : "playlist-sortable"}" aria-label="Playlist photos">
+              <ol class="image-grid playlist-grid ${draft.type === "time" ? "schedule-list" : ""} ${sortable ? "playlist-sortable" : ""}" aria-label="Playlist photos">
                 ${repeat(draft.items, item => item, (item, index) => this._renderPlaylistTile(item, index))}
-              </ol>` : html`<p class="empty">Choose photos to build this playlist.</p>`}
+              </ol>
+              ${sortable ? html`<p class="playlist-reorder-hint">Hold and drag a photo to reorder.</p>` : nothing}` : html`<p class="empty">Choose photos to build this playlist.</p>`}
           </fieldset>
         </form>
       </section>`;

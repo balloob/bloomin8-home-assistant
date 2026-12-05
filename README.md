@@ -109,7 +109,7 @@ Use a hyphen or underscore when creating or renaming a playlist. Home Assistant 
 
 If a photo upload is interrupted, use **Refresh library** before uploading it again. The frame can save an image before Home Assistant receives its filename.
 
-After you reorder the active playlist, **Next photo** reloads the saved order and advances from the photo on the frame. If you removed that photo, playback starts at the first photo. The frame can display intermediate photos while it advances. You can browse and edit the playlist while **Next photo** runs.
+In the fixed-duration playlist editor, hold and drag a photo to reorder it. After you reorder the active playlist, **Next photo** reloads the saved order and advances from the photo on the frame. If you removed that photo, playback starts at the first photo. The frame can display intermediate photos while it advances. You can browse and edit the playlist while **Next photo** runs.
 
 To start a saved playlist from a dashboard or automation, target the frame’s media player:
 
