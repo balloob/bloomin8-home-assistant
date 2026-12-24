@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
@@ -44,6 +45,7 @@ _LOGGER = logging.getLogger(__name__)
 STORAGE_VERSION = 2
 STORAGE_KEY_PREFIX = f"{DOMAIN}.coordinator_cache"
 _PLAYLIST_CACHE_TTL = 24 * 60 * 60
+_PLAYLIST_CHECK_WINDOW = 90
 
 
 _CACHE_FIELDS = {
@@ -441,7 +443,7 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
         if (
             supports_playlist_fixes(info)
             and type(reported) is int and 0 < reported <= MAX_FRAME_TIME
-            and (now < reported or (restore and now < reported + 5))
+            and (now < reported or (restore and now < reported + _PLAYLIST_CHECK_WINDOW))
             and reported - last_check > max(60, idle if isinstance(idle, int) else 0)
         ):
             # The frame knows its next change even if the local playlist is incomplete.
@@ -519,7 +521,7 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
     def _schedule_playlist_check(
         self, when: datetime, *, source: Literal["frame", "estimate", "wake"]
     ) -> None:
-        async def check_photo(now: datetime) -> None:
+        async def check_photo(_now: datetime) -> None:
             if source == "frame":
                 self._cancel_advance = None
             else:
@@ -528,11 +530,17 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
             if self._shutdown_requested or not previous or (source != "frame" and self._playlist_lock.locked()):
                 return
 
-            # TCP probes do not reset the frame's idle timer.
-            online = True
-            if source != "wake" and not await self._api.async_is_reachable():
-                await asyncio.sleep(max(0, when.timestamp() + 8 - time.time()))
-                online = await self._api.async_is_reachable()
+            # Playlist wakes can drift later each cycle. TCP probes leave the idle timer alone.
+            online = source == "wake"
+            deadline = when.timestamp() + _PLAYLIST_CHECK_WINDOW
+            while not online and (started := time.time()) < deadline:
+                if self._shutdown_requested or previous is not self.data:
+                    return
+                online = await self._api.async_is_reachable(
+                    timeout_seconds=min(3, math.ceil(deadline - started))
+                )
+                if not online:
+                    await asyncio.sleep(max(0, min(started + 3, deadline) - time.time()))
 
             async with self._playlist_lock:
                 if self._shutdown_requested or previous is not self.data:
@@ -540,9 +548,10 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
                 info = await self._api.get_device_info(wake=False) if online else None
                 if self._shutdown_requested or previous is not self.data:
                     return
+                checked = int(time.time())
                 if source != "wake":
                     check = {
-                        "scheduled": int(when.timestamp()), "checked": int(now.timestamp()),
+                        "scheduled": int(when.timestamp()), "checked": checked,
                         "source": source,
                         "result": "confirmed" if info else "read_failed" if online else "offline",
                     }
@@ -558,7 +567,7 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
                 if not info:
                     self.last_contact_success = False
                     if source == "frame":
-                        self._advance_playlist_clock(now, checked=True)
+                        self._advance_playlist_clock(datetime.fromtimestamp(checked, UTC), checked=True)
                     return
                 self._track_playlist(info)
                 self.async_set_updated_data(info)

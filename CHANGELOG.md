@@ -7,6 +7,7 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 
 ## [Unreleased]
 
+- Home Assistant checks for late Wi-Fi connections for up to 90 seconds after a scheduled playlist change. These checks do not wake the frame.
 - **Manage folders** shows the photo count and up to five cached previews. Review them again before confirming deletion.
 - Open Image Collection setup and the media browser without reloading Home Assistant. Back returns to the Library.
 - Delete one photo at a time from its preview menu. Desktop previews place controls on each side of the photo to give it more height.
