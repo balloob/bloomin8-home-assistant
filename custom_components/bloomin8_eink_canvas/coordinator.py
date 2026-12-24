@@ -539,7 +539,10 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
                 online = await self._api.async_is_reachable(
                     timeout_seconds=min(3, math.ceil(deadline - started))
                 )
-                if not online:
+                if online:
+                    # The frame can accept connections before it advances the playlist.
+                    await asyncio.sleep(5)
+                else:
                     await asyncio.sleep(max(0, min(started + 3, deadline) - time.time()))
 
             async with self._playlist_lock:

@@ -99,15 +99,16 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
             restored._api.get_device_info.return_value = {**info, "image": "c", "next_time": 101200}
             with patch.object(module.asyncio, "sleep", side_effect=advance) as sleep:
                 await track.call_args.args[1](track.call_args.args[2])
-                self.assertEqual(sleep.await_args_list, [call(3)] * 16)
-            self.assertEqual(restored.playlist_checks[-1]["checked"], 100653)
+                self.assertEqual(sleep.await_args_list, [call(3)] * 16 + [call(5)])
+            self.assertEqual(restored.playlist_checks[-1]["checked"], 100658)
             self.assertEqual(restored.data["image"], "c")
             self.assertNotIn("playback_estimated", restored.data)
             self.assertEqual(track.call_args.args[2].timestamp(), 101205)
             self.assertEqual(restored.playlist_checks[-1]["result"], "confirmed")
             clock.return_value = 101205
             restored._api.get_device_info.return_value = {**info, "next_time": 101800}
-            await track.call_args.args[1](track.call_args.args[2])
+            with patch.object(module.asyncio, "sleep", side_effect=advance):
+                await track.call_args.args[1](track.call_args.args[2])
             restored.sync_library_if_online.assert_awaited_once()
             self.assertEqual(restored._api.get_device_info.await_args_list, [call(wake=False)] * 2)
             restored._api.async_ensure_awake.assert_not_called()
@@ -137,7 +138,7 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
                     module.asyncio, "sleep", side_effect=advance
                 ):
                     await track.call_args.args[1](track.call_args.args[2])
-                self.assertEqual(coord.playlist_checks[-1]["checked"], 1305 if online else 1390)
+                self.assertEqual(coord.playlist_checks[-1]["checked"], 1310 if online else 1390)
                 self.assertIn(result, str(logs.output))
                 self.assertEqual(coord.playlist_checks[-1]["result"], result)
                 self.assertEqual(coord.data["image"], "b")
@@ -160,7 +161,8 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
                 self.assertIsNone(awaitable)
                 clock.return_value = 1905
                 restored._api.get_device_info.return_value = {**info, "next_time": 2500}
-                await track.call_args.args[1](track.call_args.args[2])
+                with patch.object(module.asyncio, "sleep", side_effect=advance):
+                    await track.call_args.args[1](track.call_args.args[2])
                 self.assertEqual(restored.playlist_checks[-1]["source"], "estimate")
                 self.assertEqual(restored.data["image"], "a")
                 self.assertEqual(track.call_args.args[2].timestamp(), 2505)
@@ -182,22 +184,26 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
         self.assertEqual(coord.playlist_checks[-1]["checked"], 1090)
 
     async def test_playlist_probes_stop_when_user_changes_photo(self):
-        coord = self._coordinator()
-        coord.data = {"play_type": 2, "playlist": "All", "image": "a"}
-        coord._api.async_is_reachable.return_value = False
+        for online, delay in ((False, 3), (True, 5)):
+            with self.subTest(online=online):
+                coord = self._coordinator()
+                coord.data = {"play_type": 2, "playlist": "All", "image": "a"}
+                coord._api.async_is_reachable.return_value = online
 
-        async def change_photo(seconds):
-            self.assertFalse(coord._playlist_lock.locked())
-            coord.async_set_updated_data({"play_type": 0, "image": "other"})
+                async def change_photo(seconds):
+                    self.assertEqual(seconds, delay)
+                    self.assertFalse(coord._playlist_lock.locked())
+                    coord.async_set_updated_data({"play_type": 0, "image": "other"})
 
-        with patch.object(module.time, "time", return_value=1005), patch.object(
-            module, "async_track_point_in_utc_time"
-        ) as track, patch.object(module.asyncio, "sleep", side_effect=change_photo):
-            coord._schedule_playlist_check(datetime.fromtimestamp(1000, UTC), source="estimate")
-            await track.call_args.args[1](track.call_args.args[2])
-        coord._api.async_is_reachable.assert_awaited_once()
-        coord._api.get_device_info.assert_not_called()
-        self.assertEqual(coord.playlist_checks, [])
+                with patch.object(module.time, "time", return_value=1005), patch.object(
+                    module, "async_track_point_in_utc_time"
+                ) as track, patch.object(module.asyncio, "sleep", side_effect=change_photo):
+                    coord._schedule_playlist_check(datetime.fromtimestamp(1000, UTC), source="estimate")
+                    await track.call_args.args[1](track.call_args.args[2])
+                coord._api.async_is_reachable.assert_awaited_once()
+                coord._api.get_device_info.assert_not_called()
+                self.assertEqual(coord.data["image"], "other")
+                self.assertEqual(coord.playlist_checks, [])
 
     async def test_direct_playlist_start_is_model_specific_and_handles_repeated_photos(self):
         for screen, version, path, direct in [
@@ -349,7 +355,9 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
             self.assertEqual(coord._cache_contents()["_playlist_deadline"], 20800)
             self.assertFalse(coord._deadline_known)
             coord._api.get_device_info.return_value = {"play_type": 2, "playlist": "All", "image": "a"}
-            await track.call_args.args[1](datetime.now(UTC))
+            with patch.object(module.asyncio, "sleep") as sleep:
+                await track.call_args.args[1](datetime.now(UTC))
+                sleep.assert_not_awaited()
             self.assertEqual(coord._playlist_deadline, 20800)
 
             clock.return_value = 20800
@@ -360,7 +368,9 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
             self.assertEqual(track.call_args.args[2].timestamp(), 20805)
             clock.return_value = 20805
             coord._api.get_device_info.return_value = {"play_type": 2, "playlist": "All", "image": "c"}
-            await check(datetime.fromtimestamp(20805, UTC))
+            with patch.object(module.asyncio, "sleep") as sleep:
+                await check(datetime.fromtimestamp(20805, UTC))
+                sleep.assert_awaited_once_with(5)
             self.assertEqual(coord.data["image"], "c")
             self.assertNotIn("playback_estimated", coord.data)
             self.assertEqual(coord._playlist_deadline, 31605)
@@ -379,7 +389,8 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
             async with coord._playlist_lock:
                 await check(datetime.now(UTC))
             coord._api.get_device_info.assert_not_awaited()
-            await check(datetime.now(UTC))
+            with patch.object(module.asyncio, "sleep"):
+                await check(datetime.now(UTC))
             self.assertEqual(coord.data["image"], "b")
             self.assertTrue(coord.data["playback_estimated"])
             self.assertEqual(coord.last_successful_update, contact)
