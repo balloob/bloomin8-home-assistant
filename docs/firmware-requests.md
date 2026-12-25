@@ -1,23 +1,16 @@
 # BLOOMIN8 firmware requests
 
-## Fixed on the 28.5-inch frame in 0.3.4
-
-- **Playlist names with spaces.** Verified reading and deleting an existing three-photo playlist through the local API.
-- **Start at a selected photo.** Send the photo path in the `image` field of `POST /show` with `play_type=2`.
-- **Edited playlist order.** Playback continues from the displayed photo in the saved order.
-- **Next photo change.** During a local slideshow, `GET /deviceInfo` reports the change time in `next_time`.
-
-See the [BLOOMIN8 release notes](https://support.bloomin8.com/hc/en-us/articles/13924709138831-Download-Firmware) for the firmware changes.
-
 ## Feature requests
 
 ### Set quiet hours for local playlists
 
 Let users set a daily blackout period in local time. Skip playlist wakes during that period to save battery and resume playback afterward.
 
-### Make Wi-Fi optional on playlist wakes
+### Keep local playlist changes offline
 
-Let users skip Wi-Fi startup when the frame wakes only to show the next local photo. Keep Bluetooth wake available for manual access.
+Skip Wi-Fi when the frame wakes only to show the next local photo. Keep Bluetooth wake available for manual access.
+
+In `GET /deviceInfo`, return a read-only boolean `next_wake_wifi` alongside `next_time`. Set it to `true` if the frame plans to start Wi-Fi at that wake. Set it to `false` for an offline change so Home Assistant can skip the connection attempt.
 
 ### Turn off Wi-Fi during a screen refresh
 
@@ -26,3 +19,12 @@ After the frame receives a photo and replies to the sender, let Wi-Fi turn off w
 ### Let the display processor sleep during a refresh
 
 Use light sleep while the display controller refreshes the screen. Wake the processor when the controller signals completion or when the next status check is due.
+
+## Fixed on the 28.5-inch frame in 0.3.4
+
+- **Playlist names with spaces.** Verified reading and deleting an existing three-photo playlist through the local API.
+- **Start at a selected photo.** Send the photo path in the `image` field of `POST /show` with `play_type=2`.
+- **Edited playlist order.** Playback continues from the displayed photo in the saved order.
+- **Next photo change.** During a local slideshow, `GET /deviceInfo` reports the change time in `next_time`.
+
+See the [BLOOMIN8 release notes](https://support.bloomin8.com/hc/en-us/articles/13924709138831-Download-Firmware) for the firmware changes.
