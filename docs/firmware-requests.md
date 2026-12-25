@@ -17,4 +17,12 @@ Let users set a daily blackout period in local time. Skip playlist wakes during 
 
 ### Make Wi-Fi optional on playlist wakes
 
-Firmware 0.3.4 can advance a local slideshow while offline. Add a setting to skip the Wi-Fi connection attempt on each playlist wake to save battery.
+Let users skip Wi-Fi startup when the frame wakes only to show the next local photo. Keep Bluetooth wake available for manual access.
+
+### Turn off Wi-Fi during a screen refresh
+
+After the frame receives a photo and replies to the sender, let Wi-Fi turn off when the idle timer expires, even if the screen is still refreshing. Finish any pending network requests first.
+
+### Let the display processor sleep during a refresh
+
+Use light sleep while the display controller refreshes the screen. Wake the processor when the controller signals completion or when the next status check is due.
