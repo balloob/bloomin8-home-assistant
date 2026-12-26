@@ -20,6 +20,14 @@ After the frame receives a photo and replies to the sender, let Wi-Fi turn off w
 
 Use light sleep while the display controller refreshes the screen. Wake the processor when the controller signals completion or when the next status check is due.
 
+## Bugs
+
+### Scheduled playlist changes can report the previous photo
+
+On 28.5-inch firmware 0.3.4, start a local playlist with three hours per photo. Read `GET /deviceInfo` six seconds after Wi-Fi connects on each scheduled wake. We expected photos 2 and 3 on the first two wakes. The `image` field still showed photos 1 and 2.
+
+Report the new photo when the frame accepts the change, or indicate that the change is pending.
+
 ## Fixed on the 28.5-inch frame in 0.3.4
 
 - **Playlist names with spaces.** Verified reading and deleting an existing three-photo playlist through the local API.

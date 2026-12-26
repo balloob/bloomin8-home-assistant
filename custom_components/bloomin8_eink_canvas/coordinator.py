@@ -541,7 +541,7 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
                 )
                 if online:
                     # The frame can accept connections before it advances the playlist.
-                    await asyncio.sleep(5)
+                    await asyncio.sleep(15)
                 else:
                     await asyncio.sleep(max(0, min(started + 3, deadline) - time.time()))
 
