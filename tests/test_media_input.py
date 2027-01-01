@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
-from PIL import Image, ImageCms, UnidentifiedImageError
+from PIL import ExifTags, Image, ImageCms, ImageOps, UnidentifiedImageError
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.bloomin8_eink_canvas import media_input
@@ -51,6 +51,23 @@ class MediaInputTests(IsolatedAsyncioTestCase):
                 Image.new(mode, (1, 1), color).save(data, "PNG", icc_profile=profile, **options)
                 with media_input.open_image(data.getvalue()) as image:
                     self.assertEqual(image.getpixel((0, 0)), expected)
+
+    def test_color_conversion_keeps_the_exif_orientation(self):
+        profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        exif = Image.Exif()
+        exif[ExifTags.Base.Orientation] = 6  # Turn clockwise to view.
+        photo = Image.new("RGB", (80, 40), "red")
+        photo.paste("blue", (40, 0, 80, 40))
+        for image_format in ("JPEG", "PNG", "WEBP"):
+            with self.subTest(format=image_format):
+                data = BytesIO()
+                photo.save(data, image_format, icc_profile=profile, exif=exif)
+                with media_input.open_image(data.getvalue()) as image:
+                    upright = ImageOps.exif_transpose(image)
+                self.assertEqual(upright.size, (40, 80))
+                top, bottom = upright.getpixel((20, 10)), upright.getpixel((20, 70))
+                self.assertGreater(top[0], top[2])
+                self.assertGreater(bottom[2], bottom[0])
 
     def test_invalid_profile_preserves_pixels(self):
         data = BytesIO()

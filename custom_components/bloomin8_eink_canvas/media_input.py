@@ -9,7 +9,7 @@ from homeassistant.components.media_player.browse_media import async_process_pla
 from homeassistant.components.media_source import PlayMedia
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from PIL import Image, ImageCms
+from PIL import ExifTags, Image, ImageCms
 from yarl import URL
 
 from .const import SUPPORTED_FORMATS
@@ -55,6 +55,9 @@ def open_image(data: bytes) -> Image.Image:
                 outputMode="RGBA" if "A" in source.getbands() else "RGB",
             )
             if converted is not None:
+                # The conversion drops EXIF data, which callers need to turn the photo upright.
+                if orientation := image.getexif().get(ExifTags.Base.Orientation):
+                    converted.getexif()[ExifTags.Base.Orientation] = orientation
                 image.close()
                 return converted
         except (ImageCms.PyCMSError, OSError):
