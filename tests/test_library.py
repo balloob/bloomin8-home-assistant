@@ -247,6 +247,47 @@ class FrameLibraryTests(IsolatedAsyncioTestCase):
         self.assertTrue(await self.cache.async_refresh_preview(path))
         self.api.get_image_bytes.assert_awaited_once_with(path, wake=False, check_reachable=False)
 
+    async def test_landscape_option_turns_saved_previews_upright(self):
+        landscape = False
+        cache = library.FrameLibrary(self.hass, self.api, "frame", is_landscape=lambda: landscape)
+        photo = Image.new("RGB", (80, 40), "red")
+        photo.paste("blue", (40, 0, 80, 40))
+        path, wide_path = "/gallerys/default/photo.jpg", "/gallerys/default/wide.jpg"
+        # Uploads turn landscape photos clockwise. Files sent unprocessed can stay wide.
+        for target, stored in ((path, photo.rotate(-90, expand=True)), (wide_path, photo)):
+            output = BytesIO()
+            stored.save(output, "JPEG")
+            self.api.upload_image.return_value = target
+            await cache.async_upload_image(output.getvalue(), target.rsplit("/", 1)[1], "default")
+        key = cache.image(path)["preview"]
+        with Image.open(BytesIO(await cache.async_get_preview(path))) as preview:
+            self.assertEqual(preview.size, (40, 80))
+
+        # Changing the option applies to saved previews.
+        landscape = True
+        self.assertEqual(cache.image(path)["preview"], key)
+        for target in (path, wide_path):
+            with self.subTest(path=target), Image.open(BytesIO(await cache.async_get_preview(target))) as preview:
+                self.assertEqual(preview.size, (80, 40))
+                left, right = preview.getpixel((10, 20)), preview.getpixel((70, 20))
+                self.assertGreater(left[0], left[2])
+                self.assertGreater(right[2], right[0])
+        self.api.get_image_bytes.assert_not_awaited()
+
+    async def test_filename_suffix_overrides_the_landscape_option(self):
+        output = BytesIO()
+        Image.new("RGB", (40, 80)).save(output, "JPEG")
+        for landscape in (False, True):
+            cache = library.FrameLibrary(self.hass, self.api, "frame", is_landscape=lambda: landscape)
+            for name, rotated in (
+                ("photo_L.jpg", True), ("photo_P.jpg", False), ("photo.jpg", landscape), ("XL.jpg", landscape),
+            ):
+                with self.subTest(name=name, landscape=landscape):
+                    path = self.api.upload_image.return_value = f"/gallerys/default/{name}"
+                    await cache.async_upload_image(output.getvalue(), name, "default")
+                    with Image.open(BytesIO(await cache.async_get_preview(path))) as preview:
+                        self.assertEqual(preview.size, (80, 40) if rotated else (40, 80))
+
     async def test_completed_previews_skip_frame_contact_and_keepalive(self):
         self.cache.galleries = {"travel": {"a.jpg": {"preview": "saved"}}}
         self.assertEqual(await self.cache.async_cache_missing_previews(), 0)
