@@ -274,6 +274,20 @@ class FrameLibraryTests(IsolatedAsyncioTestCase):
                 self.assertGreater(right[2], right[0])
         self.api.get_image_bytes.assert_not_awaited()
 
+    async def test_filename_suffix_overrides_the_landscape_option(self):
+        output = BytesIO()
+        Image.new("RGB", (40, 80)).save(output, "JPEG")
+        for landscape in (False, True):
+            cache = library.FrameLibrary(self.hass, self.api, "frame", is_landscape=lambda: landscape)
+            for name, rotated in (
+                ("photo_L.jpg", True), ("photo_P.jpg", False), ("photo.jpg", landscape), ("XL.jpg", landscape),
+            ):
+                with self.subTest(name=name, landscape=landscape):
+                    path = self.api.upload_image.return_value = f"/gallerys/default/{name}"
+                    await cache.async_upload_image(output.getvalue(), name, "default")
+                    with Image.open(BytesIO(await cache.async_get_preview(path))) as preview:
+                        self.assertEqual(preview.size, (80, 40) if rotated else (40, 80))
+
     async def test_completed_previews_skip_frame_contact_and_keepalive(self):
         self.cache.galleries = {"travel": {"a.jpg": {"preview": "saved"}}}
         self.assertEqual(await self.cache.async_cache_missing_previews(), 0)

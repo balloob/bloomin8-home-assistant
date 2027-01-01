@@ -171,8 +171,19 @@ class FrameLibrary:
                 await self._async_save()
             return changed
 
+    def _is_stored_rotated(self, path: str) -> bool:
+        """Return whether a file is turned clockwise for a landscape canvas.
+
+        The BLOOMIN8 app ends filenames in _L for landscape and _P for portrait.
+        Other files follow the configured orientation.
+        """
+        stem = path.rsplit(".", 1)[0]
+        if stem.endswith(("_L", "_P")):
+            return stem.endswith("_L")
+        return self._is_landscape()
+
     async def async_get_preview(self, path: str) -> bytes | None:
-        """Read a saved preview, turned upright for the configured orientation."""
+        """Read a saved preview, turned upright for display."""
         if not (key := self.image(path).get("preview")):
             return None
         try:
@@ -180,7 +191,7 @@ class FrameLibrary:
                 (self._directory / f"{key}.jpg").read_bytes
             )
             # Saved previews keep the frame's rotation because their hash identifies the photo.
-            return await self._hass.async_add_executor_job(_upright_preview, raw) if self._is_landscape() else raw
+            return await self._hass.async_add_executor_job(_upright_preview, raw) if self._is_stored_rotated(path) else raw
         except OSError:
             return None
 
