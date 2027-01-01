@@ -5,7 +5,7 @@ from io import BytesIO
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
-from PIL import Image
+from PIL import ExifTags, Image
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from http_fixtures import set_body
@@ -139,6 +139,40 @@ class ActionTests(IsolatedAsyncioTestCase):
         with self.assertRaises(HomeAssistantError) as raised:
             await self.invoke("upload_images_multi", images=photo)
         self.assertEqual(raised.exception.translation_key, "incomplete_batch")
+
+    async def test_upload_actions_apply_the_exif_orientation(self):
+        self.hass.config_entries.async_loaded_entries.return_value = [self.entry]
+        photo = Image.new("RGB", (160, 120), "red")
+        photo.paste("blue", (80, 0, 160, 120))
+        exif = Image.Exif()
+        exif[ExifTags.Base.Orientation] = 6  # Turn clockwise to view: red above blue.
+        data = BytesIO()
+        photo.save(data, "JPEG", exif=exif)
+        raw, encoded = data.getvalue(), b64encode(data.getvalue()).decode()
+        self.runtime.coordinator.data = {"width": 120, "height": 160}
+        self.enterContext(patch.object(integration, "download_image", return_value=raw))
+        uploads = self.runtime.library
+        for action, fields in (
+            ("upload_image_url", {"url": "https://example.org/photo.jpg"}),
+            ("upload_image_data", {"image_data": encoded}),
+            ("upload_images_multi", {"images": [{"filename": "a.jpg", "image_data": encoded}]}),
+        ):
+            for orientation, process in (("portrait", True), ("portrait", False), ("landscape", True)):
+                with self.subTest(action=action, orientation=orientation, process=process):
+                    self.entry.options = {"orientation": orientation}
+                    await self.invoke(action, process=process, **fields)
+                    if action == "upload_images_multi":
+                        jpeg = uploads.async_upload_images_multi.await_args.args[0][0][1]
+                    else:
+                        jpeg = uploads.async_upload_image.await_args.args[0]
+                    with Image.open(BytesIO(jpeg)) as sent:
+                        self.assertEqual(sent.size, (120, 160))
+                        # A landscape canvas shows the file turned counterclockwise.
+                        shown = sent.rotate(90, expand=True) if orientation == "landscape" else sent
+                        x = shown.width // 2
+                        top, bottom = shown.getpixel((x, 20)), shown.getpixel((x, shown.height - 20))
+                    self.assertGreater(top[0], top[2])
+                    self.assertGreater(bottom[2], bottom[0])
 
     async def test_media_sources_urls_and_download_errors(self):
         self.hass.config_entries.async_loaded_entries.return_value = [self.entry]

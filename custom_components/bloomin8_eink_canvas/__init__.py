@@ -720,6 +720,7 @@ def _register_services(hass: HomeAssistant) -> None:
             try:
                 jpeg = await _to_jpeg_bytes(
                     hass, entry, raw, process=call.data["process"], screen_width=screen_w, screen_height=screen_h,
+                    apply_exif_orientation=True,
                 )
             except (ValueError, OSError, Image.DecompressionBombError):
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="read_image") from None
@@ -821,7 +822,10 @@ def _register_services(hass: HomeAssistant) -> None:
                         _LOGGER.warning(f"upload_images_multi: item #{idx} missing 'url' or 'image_data'")
                         continue
 
-                    jpeg = await _to_jpeg_bytes(hass, entry, raw, process=process, screen_width=screen_w, screen_height=screen_h)
+                    jpeg = await _to_jpeg_bytes(
+                        hass, entry, raw, process=process, screen_width=screen_w, screen_height=screen_h,
+                        apply_exif_orientation=True,
+                    )
                     prepared.append((safe_item_filename, jpeg))
                 except Exception:
                     skipped += 1
