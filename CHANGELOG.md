@@ -7,6 +7,7 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 
 ## [Unreleased]
 
+- Photo previews and dashboard artwork appear upright when **Display Orientation** is set to landscape. This includes previews already saved. Files on the frame stay unchanged.
 - Home Assistant checks for late Wi-Fi connections for up to 90 seconds after a scheduled playlist change. It waits 15 seconds after connecting because the frame can still report the previous photo. These checks do not wake the frame.
 - **Manage folders** shows the photo count and up to five cached previews. Review them again before confirming deletion.
 - Open Image Collection setup and the media browser without reloading Home Assistant. Back returns to the Library.

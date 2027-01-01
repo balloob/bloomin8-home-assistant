@@ -27,6 +27,16 @@ _PAGE_SIZE = 100
 _PREVIEW_BATCH_SIZE = 3
 
 
+def _upright_preview(raw: bytes) -> bytes:
+    """Undo the clockwise rotation that frame files need on a landscape canvas."""
+    with Image.open(BytesIO(raw)) as image:
+        if image.width >= image.height:
+            return raw
+        output = BytesIO()
+        image.transpose(Image.Transpose.ROTATE_90).save(output, format="JPEG", quality=82)
+    return output.getvalue()
+
+
 def _is_gallery_path(path: object) -> TypeGuard[str]:
     if not isinstance(path, str):
         return False
@@ -38,6 +48,7 @@ class FrameLibrary:
     def __init__(
         self, hass: HomeAssistant, api: EinkCanvasApiClient, entry_id: str,
         *, on_change: Callable[[], None] | None = None,
+        is_landscape: Callable[[], bool] = lambda: False,
     ) -> None:
         self._hass = hass
         self._api = api
@@ -45,6 +56,7 @@ class FrameLibrary:
         self._directory = Path(hass.config.path(".storage", f"{DOMAIN}.previews", entry_id))
         self._lock = asyncio.Lock()
         self._on_change = on_change
+        self._is_landscape = is_landscape
         self.galleries: dict[str, dict[str, dict[str, Any]]] = {}
         self._gallery_titles: dict[str, str] = {}
         self.collection: dict[str, Any] = {}
@@ -160,12 +172,15 @@ class FrameLibrary:
             return changed
 
     async def async_get_preview(self, path: str) -> bytes | None:
+        """Read a saved preview, turned upright for the configured orientation."""
         if not (key := self.image(path).get("preview")):
             return None
         try:
-            return await self._hass.async_add_executor_job(
+            raw = await self._hass.async_add_executor_job(
                 (self._directory / f"{key}.jpg").read_bytes
             )
+            # Saved previews keep the frame's rotation because their hash identifies the photo.
+            return await self._hass.async_add_executor_job(_upright_preview, raw) if self._is_landscape() else raw
         except OSError:
             return None
 

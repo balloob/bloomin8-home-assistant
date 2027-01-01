@@ -294,11 +294,15 @@ class ShownPhotoRuntimeTests(IsolatedAsyncioTestCase):
             patch.object(integration, "EinkCanvasApiClient", return_value=self.api),
             patch.object(integration, "EinkCanvasDeviceInfoCoordinator", return_value=self.coordinator),
             patch.object(integration.dr, "async_get"),
-            patch.object(integration, "FrameLibrary", return_value=self.library),
+            patch.object(integration, "FrameLibrary", return_value=self.library) as frame_library,
             patch("custom_components.bloomin8_eink_canvas.panel.async_show_panel"),
         ):
             self.library.async_load = AsyncMock()
             self.assertTrue(await integration.async_setup_entry(hass, entry))
+            is_landscape = frame_library.call_args.kwargs["is_landscape"]
+            for options, expected in (({}, False), ({"orientation": "portrait"}, False), ({"orientation": "landscape"}, True)):
+                entry.options = options
+                self.assertIs(is_landscape(), expected)
             listener = self.coordinator.async_add_listener.call_args.args[0]
             tasks.clear()
             listener()
