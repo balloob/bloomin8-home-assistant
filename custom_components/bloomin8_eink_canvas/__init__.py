@@ -189,6 +189,7 @@ PLATFORMS: list[Platform] = [
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """Set up the BLOOMIN8 E-Ink Canvas component."""
     from .panel import async_setup_panel
+    from .wake_watch import async_watch_for_wakes
 
     if "bluetooth" not in hass.config.components:
         @callback
@@ -199,6 +200,7 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
 
         cancel = hass.bus.async_listen(EVENT_COMPONENT_LOADED, clear_bluetooth_issue)
     _register_services(hass)
+    async_watch_for_wakes(hass)
     await async_setup_panel(hass)
     return True
 

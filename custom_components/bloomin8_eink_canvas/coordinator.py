@@ -51,7 +51,7 @@ _PLAYLIST_CHECK_WINDOW = 90
 _CACHE_FIELDS = {
     "battery", "beep_on", "board_model", "free_size", "fs_ready", "height", "idx_wake_sens",
     "image", "max_idle", "next_time", "play_duration", "play_type", "playback_estimated",
-    "playlist", "screen_model", "sleep_duration", "version", "width",
+    "playlist", "screen_model", "sleep_duration", "version", "width", "wifi_mac",
 }
 
 
@@ -99,7 +99,9 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
         self._deadline_known = False
         self._cancel_advance: Callable[[], None] | None = None
         self._cancel_playlist_check: Callable[[], None] | None = None
+        self._check_from = 0.0
         self.playlist_checks: list[dict[str, Any]] = []
+        self.wake_reason: str | None = None
         self.sync_library_if_online: Callable[[], Awaitable[None]] | None = None
         self.last_contact_success = False
         self._next_wake = 0
@@ -167,6 +169,7 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
             # Restoring playback must preserve the last frame contact time.
             self._playlist_to_reload = cached.pop("_playlist_to_reload", None)
             self.playlist_checks = cached.pop("_playlist_checks", [])
+            self.wake_reason = cached.pop("_wake_reason", None)
             self._playlist_index = cached.pop("_playlist_index", -1)
             self._playlist_deadline = cached.pop("_playlist_deadline", 0)
             self._deadline_known = cached.pop("_deadline_known", False)
@@ -184,6 +187,7 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
             "_next_pull_wake": self._next_wake,
             "_playlist_to_reload": self._playlist_to_reload,
             "_playlist_checks": self.playlist_checks,
+            "_wake_reason": self.wake_reason,
             "_playlist_index": self._playlist_index,
             "_playlist_deadline": self._playlist_deadline,
             "_deadline_known": self._deadline_known,
@@ -414,6 +418,7 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
         if self._cancel_playlist_check:
             self._cancel_playlist_check()
             self._cancel_playlist_check = None
+        self._check_from = 0.0
         self._playlist_index = -1
         self._playlist_deadline = 0
         self._deadline_known = False
@@ -518,8 +523,27 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
         self._store.async_delay_save(self._cache_contents, 1)
         self._schedule_playlist_check(dt_util.utcnow(), source="wake")
 
+    @callback
+    def async_frame_joined_wifi(self) -> None:
+        """Follow a wake that Home Assistant did not expect."""
+        if self._shutdown_requested or not self.data:
+            return
+        if 0 <= time.time() - self._check_from < _PLAYLIST_CHECK_WINDOW:
+            # The scheduled check is already looking for the frame.
+            return
+        index = self._playlist_index
+        self._stop_playlist_clock()
+        if self.data.get("play_type") in (2, "2"):
+            # Every wake restarts the frame's timer, so its last report is out of date.
+            # Keep the snapshot object: reads in progress compare it to detect newer data.
+            self.data["next_time"] = 0
+            self._track_playlist(self.data, index=index if index >= 0 else None)
+        self.wake_reason = None
+        self._store.async_delay_save(self._cache_contents, 1)
+        self._schedule_playlist_check(dt_util.utcnow(), source="dhcp")
+
     def _schedule_playlist_check(
-        self, when: datetime, *, source: Literal["frame", "estimate", "wake"]
+        self, when: datetime, *, source: Literal["frame", "estimate", "wake", "dhcp"]
     ) -> None:
         async def check_photo(_now: datetime) -> None:
             if source == "frame":
@@ -531,7 +555,7 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
                 return
 
             # Playlist wakes can drift later each cycle. TCP probes leave the idle timer alone.
-            online = source == "wake"
+            online = source in ("wake", "dhcp")
             deadline = when.timestamp() + _PLAYLIST_CHECK_WINDOW
             while not online and (started := time.time()) < deadline:
                 if self._shutdown_requested or previous is not self.data:
@@ -553,17 +577,17 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
                     return
                 checked = int(time.time())
                 if source != "wake":
-                    check = {
+                    check: dict[str, Any] = {
                         "scheduled": int(when.timestamp()), "checked": checked,
                         "source": source,
                         "result": "confirmed" if info else "read_failed" if online else "offline",
                     }
                     if info:
                         same = info.get("image") == previous.get("image")
-                        if source == "frame":
-                            check["photo_changed"] = not same
-                        else:
+                        if source == "estimate":
                             check["estimate_correct"] = same
+                        else:
+                            check["photo_changed"] = not same
                     self.playlist_checks = [*self.playlist_checks[-9:], check]
                     _LOGGER.debug("Scheduled playlist check: %s", check)
                     self._store.async_delay_save(self._cache_contents, 1)
@@ -574,10 +598,17 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
                     return
                 self._track_playlist(info)
                 self.async_set_updated_data(info)
+            self.wake_reason = await self._api.async_wake_reason()
+            if source != "wake":
+                check["wake_reason"] = self.wake_reason
+            self.async_update_listeners()
             if source != "wake" and self.sync_library_if_online and self._claim_daily_refresh():
                 await self.sync_library_if_online()
 
-        cancel = async_track_point_in_utc_time(self.hass, check_photo, when + timedelta(seconds=5))
+        if source in ("frame", "estimate"):
+            self._check_from = when.timestamp()
+        delay = 15 if source == "dhcp" else 5
+        cancel = async_track_point_in_utc_time(self.hass, check_photo, when + timedelta(seconds=delay))
         if source == "frame":
             self._cancel_advance = cancel
         else:

@@ -1,5 +1,6 @@
 homeassistant==2026.11.3
 # Platform dependencies used by the integration and its tests.
+aiodhcpwatcher==1.2.7
 aiohasupervisor==0.8.1
 aiousbwatcher==1.1.2
 bluetooth-auto-recovery==1.6.4

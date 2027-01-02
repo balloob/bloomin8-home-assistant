@@ -54,6 +54,11 @@ CONF_MAC_ADDRESS = "mac_address"
 CONF_BLUETOOTH_REACHED = "bluetooth_reached"
 CONF_BLUETOOTH_PRESENCE = "bluetooth_presence"
 
+# The frame logs USER for every wake that it did not start itself.
+WAKE_REASONS = {
+    "ALARM": "alarm", "LOWPOWER": "low_battery", "PLAYTICK": "playlist", "POWERON": "power_on", "USER": "external",
+}
+
 _PRIVATE_NETWORKS = tuple(IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
 

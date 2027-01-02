@@ -23,6 +23,7 @@ from . import EinkCanvasConfigEntry
 from .const import (
     DOMAIN,
     DEFAULT_NAME,
+    WAKE_REASONS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -51,6 +52,7 @@ async def async_setup_entry(
         EinkStorageSensor(coordinator, hass, config_entry, host, name),
         EinkWifiSSIDSensor(coordinator, hass, config_entry, host, name),
         EinkScreenResolutionSensor(coordinator, hass, config_entry, host, name),
+        EinkWakeReasonSensor(coordinator, hass, config_entry, host, name),
     ]
     async_add_entities(coordinator_sensors, False)
 
@@ -243,3 +245,22 @@ class EinkScreenResolutionSensor(EinkBaseCoordinatorSensor):
         height = (device_info or {}).get("height")
         self._attr_native_value = f"{width}x{height}" if width and height else None
         super()._handle_coordinator_update()
+
+
+class EinkWakeReasonSensor(EinkBaseCoordinatorSensor):
+    """Why the frame last woke up."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_options = [*WAKE_REASONS.values(), "home_assistant"]
+    _attr_translation_key = "wake_reason"
+
+    def __init__(self, coordinator: EinkCanvasDeviceInfoCoordinator, hass: HomeAssistant, config_entry: EinkCanvasConfigEntry, host: str, device_name: str) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator, hass, config_entry, host, device_name)
+        self._attr_unique_id = f"eink_display_{self._frame_id}_wake_reason"
+
+    @property
+    def native_value(self) -> str | None:
+        """Return the last known reason."""
+        return self.coordinator.wake_reason

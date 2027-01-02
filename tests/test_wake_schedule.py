@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
 from homeassistant.exceptions import HomeAssistantError
 
-from http_fixtures import json_response
+from http_fixtures import json_response, set_body
 from custom_components.bloomin8_eink_canvas import coordinator as module
 from custom_components.bloomin8_eink_canvas.api_client import EinkCanvasApiClient
 
@@ -17,7 +17,102 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
             )
         coord._api.get_playlist.return_value = None
         coord._api.get_next_pull_wake.return_value = None
+        coord._api.async_wake_reason.return_value = None
         return coord
+
+    async def test_unexpected_wake_moves_the_schedule_without_a_read(self):
+        coord = self._coordinator()
+        coord._playlist_details["All"] = {"list": [{"name": x, "duration": 10800} for x in "aba"]}
+        coord.data = info = {
+            "screen_model": "EL285TW2", "version": "0.3.4", "play_type": 2,
+            "playlist": "All", "image": "a", "next_time": 110800,
+        }
+        coord.wake_reason = "playlist"
+        coord._api.get_device_info.return_value = None
+        with patch.object(module.time, "time", return_value=100000) as clock, patch.object(
+            module, "async_track_point_in_utc_time"
+        ) as track, patch.object(module.dt_util, "utcnow", side_effect=lambda: datetime.fromtimestamp(clock.return_value, UTC)):
+            coord._track_playlist(info, index=2)
+            clock.return_value = 101200
+            coord.async_frame_joined_wifi()
+            self.assertEqual((coord._playlist_deadline, coord._playlist_index), (112000, 2))
+            self.assertIs(coord.data, info)
+            self.assertIsNone(coord.wake_reason)
+            self.assertEqual(track.call_args.args[2].timestamp(), 101215)
+            clock.return_value = 101215
+            await track.call_args.args[1](track.call_args.args[2])
+            self.assertEqual(coord.playlist_checks[-1]["result"], "read_failed")
+            self.assertEqual((coord._playlist_deadline, coord.data["image"]), (112000, "a"))
+            coord._api.async_is_reachable.assert_not_called()
+            restored = self._coordinator()
+            restored._store.async_load.return_value = coord._cache_contents()
+            await restored.async_load_cached_data()
+            self.assertEqual(restored._playlist_deadline, 112000)
+
+    async def test_scheduled_wake_leaves_the_running_check_alone(self):
+        for source in ("frame", "estimate"):
+            with self.subTest(source=source), patch.object(module.time, "time", return_value=1000) as clock, patch.object(
+                module, "async_track_point_in_utc_time"
+            ) as track:
+                coord = self._coordinator()
+                coord._playlist_details["All"] = {"list": [{"name": x, "duration": 600} for x in "ab"]}
+                coord.data = info = {
+                    "screen_model": "EL285TW2", "version": "0.3.4", "play_type": 2, "playlist": "All", "image": "a",
+                    "next_time": 1600 if source == "frame" else 0,
+                }
+                coord._track_playlist(info)
+                clock.return_value = 1600
+                if source == "estimate":
+                    coord._advance_playlist_clock(datetime.fromtimestamp(1600, UTC))
+                clock.return_value = 1613
+                calls, deadline = track.call_count, coord._playlist_deadline
+                coord.async_frame_joined_wifi()
+                self.assertEqual((track.call_count, coord._playlist_deadline), (calls, deadline))
+
+    async def test_wake_with_a_single_photo_reads_the_frame_and_reason(self):
+        coord = self._coordinator()
+        coord.async_frame_joined_wifi()
+        coord.data = {"play_type": 0, "image": "a"}
+        coord._api.get_device_info.return_value = {"play_type": 0, "image": "b"}
+        coord._api.async_wake_reason.return_value = "external"
+        with patch.object(module, "async_track_point_in_utc_time") as track:
+            coord.async_frame_joined_wifi()
+            track.return_value.assert_not_called()
+            coord.async_frame_joined_wifi()
+            track.return_value.assert_called_once()
+            await track.call_args.args[1](track.call_args.args[2])
+        self.assertEqual((coord.data["image"], coord.wake_reason), ("b", "external"))
+        check = coord.playlist_checks[-1]
+        self.assertEqual((check["source"], check["photo_changed"], check["wake_reason"]), ("dhcp", True, "external"))
+
+    async def test_wake_reason_comes_from_the_latest_recent_log_entry(self):
+        api = object.__new__(EinkCanvasApiClient)
+        api._host = "frame.local"
+        api._session = MagicMock()
+        api._last_ble_wake_attempt = -1000.0
+        now = datetime(2027, 1, 2, 1, 58, 15, tzinfo=UTC)
+        line = "[2027-01-02T01:%s][INFO][SYS] event=wake reason=%s battery_pct=7\n"
+        with patch("custom_components.bloomin8_eink_canvas.api_client.dt_util.utcnow", return_value=now):
+            for text, status, expected in [
+                (line % ("10:00Z", "USER") + line % ("58:04Z", "PLAYTICK"), 200, "playlist"),
+                (line % ("58:04Z", "USER"), 200, "external"),
+                (line % ("10:00Z", "USER"), 200, None),
+                (line % ("58:04Z", "NEW"), 200, None),
+                ("", 200, None),
+                ("", 404, None),
+            ]:
+                with self.subTest(text=text, status=status):
+                    response = api._session.get.return_value.__aenter__.return_value
+                    response.status = status
+                    set_body(response, text.encode())
+                    self.assertEqual(await api.async_wake_reason(), expected)
+            self.assertIn("/log/2027-01-02.log", api._session.get.call_args.args[0])
+            set_body(response, (line % ("58:04Z", "USER")).encode())
+            response.status = 200
+            api._last_ble_wake_attempt = module.time.monotonic()
+            self.assertEqual(await api.async_wake_reason(), "home_assistant")
+            api._session.get.side_effect = TimeoutError
+            self.assertIsNone(await api.async_wake_reason())
 
     async def test_play_from_photo_checks_position_and_publishes_frame_status(self):
         coord = self._coordinator()

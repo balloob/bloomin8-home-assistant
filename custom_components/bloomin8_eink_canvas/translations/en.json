@@ -184,6 +184,17 @@
             },
             "screen_resolution": {
                 "name": "Screen Resolution"
+            },
+            "wake_reason": {
+                "name": "Last wake reason",
+                "state": {
+                    "alarm": "Alarm",
+                    "external": "Tap, button or app",
+                    "home_assistant": "Home Assistant",
+                    "low_battery": "Low battery",
+                    "playlist": "Playlist",
+                    "power_on": "Power on"
+                }
             }
         },
         "update": {

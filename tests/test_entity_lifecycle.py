@@ -16,6 +16,7 @@ class EntityTests(IsolatedAsyncioTestCase):
         self.coord = self.entry.runtime_data.coordinator
         self.coord.data = {"battery": 79, "width": 480, "height": 800, "sta_ssid": "Home", "free_size": 8192}
         self.coord.last_successful_update = datetime.now(UTC)
+        self.coord.wake_reason = "playlist"
 
     async def entities(self, platform):
         add = Mock()
@@ -31,8 +32,9 @@ class EntityTests(IsolatedAsyncioTestCase):
                 self.assertTrue(entity.available)
                 self.assertTrue(entity.device_info["identifiers"])
                 self.assertTrue(entity.unique_id)
-        self.assertEqual([e.native_value for e in sensors], [self.coord.last_successful_update, 79, 8192, "Home", "480x800"])
+        self.assertEqual([e.native_value for e in sensors], [self.coord.last_successful_update, 79, 8192, "Home", "480x800", "playlist"])
         self.coord.data = {}
+        self.coord.wake_reason = None
         for entity in sensors[1:]:
             entity._handle_coordinator_update()
             self.assertIsNone(entity.native_value)

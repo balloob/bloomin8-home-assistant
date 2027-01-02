@@ -12,7 +12,7 @@
     "categories": ["productivity_information.documents_photos"],
     "codeowners": ["@Balloob"],
     "config_flow": true,
-    "dependencies": ["http", "panel_custom", "websocket_api"],
+    "dependencies": ["dhcp", "http", "panel_custom", "websocket_api"],
     "documentation": "https://github.com/balloob/bloomin8-home-assistant",
     "homekit": {},
     "integration_type": "device",

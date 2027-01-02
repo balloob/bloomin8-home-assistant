@@ -15,6 +15,7 @@ import time
 import zlib
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
@@ -22,6 +23,7 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.util import dt as dt_util
 
 from .playlist_timing import clamp_durations
 from .media_input import MAX_IMAGE_BYTES, MAX_RESPONSE_BYTES, read_bounded
@@ -31,6 +33,7 @@ from .const import (
     DOMAIN,
     MAX_RIPPLE_BYTES,
     RIPPLE_NAME,
+    WAKE_REASONS,
     normalize_bt_mac,
     firmware_version,
     is_private_frame_ip,
@@ -65,6 +68,7 @@ _BLE_AUTO_WAKE_COOLDOWN_SECONDS = 5
 _BLE_POST_WAKE_SETTLE_SECONDS = 0.5
 _HTTP_ONLINE_POLL_INTERVAL_SECONDS = 1.0
 _LOG_FILENAME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\.log")
+_LOG_WAKE = re.compile(r"^\[([^\]]+)\].* event=wake reason=(\w+)", re.M)
 _DEFAULT_RIPPLE_URL = "https://einkshot-349134901638.us-central1.run.app/ripples/default"
 _RIPPLE_HASHES = {
     "/bloomin8-release.appspot.com/ripples/EL285TW2/ripple_logo_1.0.0.bin.gz":
@@ -490,6 +494,27 @@ class EinkCanvasApiClient:
             f"http://{self._host}/log/{filename}", auto_decompress=False, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=60),
         ) as response:
             yield response
+
+    async def async_wake_reason(self) -> str | None:
+        """Return why the frame is awake, from its own log."""
+        now = dt_util.utcnow()
+        try:
+            async with self.async_open_log(f"{now:%Y-%m-%d}.log") as response:
+                if response.status != 200:
+                    return None
+                wakes = _LOG_WAKE.findall((await read_bounded(response)).decode(errors="replace"))
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            return None
+        if not wakes:
+            return None
+        logged, reason = wakes[-1]
+        at = dt_util.parse_datetime(logged)
+        # The frame can answer before it logs the current wake.
+        if at is None or abs(now - at) > timedelta(minutes=2):
+            return None
+        if reason == "USER" and time.monotonic() - self._last_ble_wake_attempt < 120:
+            return "home_assistant"
+        return WAKE_REASONS.get(reason)
 
     async def async_disable_upstream_pull(self) -> bool:
         try:

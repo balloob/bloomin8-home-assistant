@@ -43,6 +43,9 @@
       },
       "screen_resolution": {
         "default": "mdi:monitor-screenshot"
+      },
+      "wake_reason": {
+        "default": "mdi:alarm-check"
       }
     }
   }
