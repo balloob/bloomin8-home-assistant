@@ -340,9 +340,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: EinkCanvasConfigEntry) -
             value = info.get(source)
             if isinstance(value, str) and value.strip():
                 metadata[registry_key] = value.strip()
+        connections = {(dr.CONNECTION_BLUETOOTH, mac_address)} if mac_address else set()
+        if wifi_mac := normalize_bt_mac(info.get("wifi_mac")):
+            connections.add((dr.CONNECTION_NETWORK_MAC, wifi_mac))
         device_registry.async_get_or_create(
             config_entry_id=entry.entry_id,
             identifiers={(DOMAIN, frame_id)},
+            connections=connections,
             name=name,
             manufacturer="BLOOMIN8",
             model="E-Ink Canvas",

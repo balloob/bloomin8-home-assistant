@@ -51,7 +51,7 @@ _PLAYLIST_CHECK_WINDOW = 90
 _CACHE_FIELDS = {
     "battery", "beep_on", "board_model", "free_size", "fs_ready", "height", "idx_wake_sens",
     "image", "max_idle", "next_time", "play_duration", "play_type", "playback_estimated",
-    "playlist", "screen_model", "sleep_duration", "version", "width", "wifi_mac",
+    "playlist", "screen_model", "sleep_duration", "version", "width",
 }
 
 
@@ -517,6 +517,7 @@ class EinkCanvasDeviceInfoCoordinator(DataUpdateCoordinator[dict[str, Any] | Non
     @callback
     def async_frame_woke(self) -> None:
         """Account for the frame restarting its duration timer when it wakes."""
+        self.wake_reason = "home_assistant"
         if self._shutdown_requested or not self.data or self.data.get("play_type") not in (2, "2"):
             return
         self._restart_playlist_clock(self.data.get("playlist"))

@@ -134,6 +134,12 @@ class EinkCanvasApiClient:
         # Keyed by a short identifier like "GET /deviceInfo".
         self._request_last_ok: dict[str, bool] = {}
 
+    def use_host(self, host: str) -> None:
+        """Reach the frame at an address that was checked to be this frame."""
+        self._host = host
+        if self._on_host_changed is not None:
+            self._on_host_changed(host)
+
     def _request_key(self, method: str, endpoint: str) -> str:
         return f"{method.upper()} {endpoint}"
 
@@ -383,9 +389,7 @@ class EinkCanvasApiClient:
                     except (aiohttp.ClientError, TimeoutError):
                         await asyncio.sleep(_HTTP_ONLINE_POLL_INTERVAL_SECONDS)
                         continue
-                    self._host = candidate
-                    if self._on_host_changed is not None:
-                        self._on_host_changed(candidate)
+                    self.use_host(candidate)
                 elif await self.async_is_reachable():
                     _LOGGER.debug(
                         "%s HTTP online (host=%s, mac=%s, http_wait_dt=%.2fs, max_wait=%ss)",

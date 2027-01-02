@@ -10,11 +10,15 @@ from custom_components.bloomin8_eink_canvas import wake_watch
 class WakeWatchTests(IsolatedAsyncioTestCase):
     async def test_every_request_reaches_only_the_matching_frame(self):
         frames = [Mock() for _ in range(3)]
-        for frame, mac in zip(frames, ("38:44:BE:00:00:01", "3844be000002", None)):
-            frame.runtime_data.coordinator.data = {"wifi_mac": mac} if mac else None
+        known = {
+            (("mac", "38:44:be:00:00:01"), frames[0].entry_id): Mock(),
+            (("mac", "38:44:be:00:00:02"), frames[1].entry_id): Mock(),
+        }
         hass = Mock()
         hass.config_entries.async_loaded_entries.return_value = frames
         stop = Mock()
+        registry = self.enterContext(patch.object(wake_watch.dr, "async_get")).return_value
+        registry.async_get_device_by_connection.side_effect = lambda *key: known.get(key)
         with patch.object(wake_watch, "async_at_started") as at_started, patch.object(
             wake_watch.aiodhcpwatcher, "async_init", AsyncMock()
         ), patch.object(wake_watch.aiodhcpwatcher, "async_start", AsyncMock(return_value=stop)) as start:

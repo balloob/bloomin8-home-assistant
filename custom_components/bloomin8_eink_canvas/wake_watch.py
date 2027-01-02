@@ -5,12 +5,24 @@ import logging
 import aiodhcpwatcher
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant, callback
-from homeassistant.helpers.device_registry import format_mac
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.start import async_at_started
 
+from . import EinkCanvasConfigEntry
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
+
+
+@callback
+def async_frame_with_wifi_mac(hass: HomeAssistant, mac: str) -> EinkCanvasConfigEntry | None:
+    """Return the loaded entry of the frame that uses this Wi-Fi address."""
+    connection = (dr.CONNECTION_NETWORK_MAC, dr.format_mac(mac))
+    registry = dr.async_get(hass)
+    for entry in hass.config_entries.async_loaded_entries(DOMAIN):
+        if registry.async_get_device_by_connection(connection, entry.entry_id):
+            return entry
+    return None
 
 
 @callback
@@ -23,13 +35,9 @@ def async_watch_for_wakes(hass: HomeAssistant) -> None:
 
     @callback
     def joined(request: aiodhcpwatcher.DHCPRequest) -> None:
-        mac = format_mac(request.mac_address)
-        for entry in hass.config_entries.async_loaded_entries(DOMAIN):
-            coordinator = entry.runtime_data.coordinator
-            wifi_mac = (coordinator.data or {}).get("wifi_mac")
-            if isinstance(wifi_mac, str) and format_mac(wifi_mac) == mac:
-                _LOGGER.debug("%s joined Wi-Fi", entry.title)
-                coordinator.async_frame_joined_wifi()
+        if entry := async_frame_with_wifi_mac(hass, request.mac_address):
+            _LOGGER.debug("%s joined Wi-Fi", entry.title)
+            entry.runtime_data.coordinator.async_frame_joined_wifi()
 
     async def start(hass: HomeAssistant) -> None:
         await aiodhcpwatcher.async_init()

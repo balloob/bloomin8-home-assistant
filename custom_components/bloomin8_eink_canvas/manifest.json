@@ -13,6 +13,11 @@
     "codeowners": ["@Balloob"],
     "config_flow": true,
     "dependencies": ["dhcp", "http", "panel_custom", "websocket_api"],
+    "dhcp": [
+        {
+            "registered_devices": true
+        }
+    ],
     "documentation": "https://github.com/balloob/bloomin8-home-assistant",
     "homekit": {},
     "integration_type": "device",

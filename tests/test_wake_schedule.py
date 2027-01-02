@@ -85,6 +85,26 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
         check = coord.playlist_checks[-1]
         self.assertEqual((check["source"], check["photo_changed"], check["wake_reason"]), ("dhcp", True, "external"))
 
+    async def test_home_assistant_wake_keeps_its_reason_when_it_starts_a_playlist(self):
+        coord = self._coordinator()
+        coord.data = {"play_type": 0, "image": "a"}
+        coord._playlist_details["All"] = {"list": [{"name": "b", "duration": 600}]}
+        started = {
+            "screen_model": "EL285TW2", "version": "0.3.4", "play_type": 2, "playlist": "All", "image": "b",
+        }
+        coord._api.get_device_info.return_value = started
+
+        async def wake_and_show(name):
+            coord.async_frame_joined_wifi()
+            coord.async_frame_woke()
+            return True
+
+        coord._api.show_playlist.side_effect = wake_and_show
+        with patch.object(module, "async_track_point_in_utc_time"):
+            self.assertTrue(await coord.async_start_playlist("All"))
+        self.assertIsNone(coord._cancel_playlist_check)
+        self.assertEqual((coord.data["image"], coord.wake_reason), ("b", "home_assistant"))
+
     async def test_wake_reason_comes_from_the_latest_recent_log_entry(self):
         api = object.__new__(EinkCanvasApiClient)
         api._host = "frame.local"
@@ -889,7 +909,7 @@ class WakeScheduleTests(IsolatedAsyncioTestCase):
 
     async def test_restore_scrubs_network_identity_and_bounds_deadlines(self):
         coord = self._coordinator()
-        private = {"sta_ssid": "home", "sta_ip": "address", "bt_mac": "bluetooth", "mac": "wifi", "sn": "serial"}
+        private = {"sta_ssid": "home", "sta_ip": "address", "bt_mac": "bluetooth", "mac": "wifi", "wifi_mac": "wifi", "sn": "serial"}
         coord._store.async_load.return_value = {
             **private, "battery": 63, "play_type": 2, "image": "a", "playlist": "All",
             "_playlist_index": 0, "_playlist_deadline": 10**50, "_next_pull_wake": 10**50,

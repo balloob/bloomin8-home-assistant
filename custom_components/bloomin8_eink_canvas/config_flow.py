@@ -12,6 +12,7 @@ from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import selector
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 
 from . import EinkCanvasConfigEntry
 from .schema import vol
@@ -39,7 +40,9 @@ from .const import (
     CONTAIN_COLORS,
     ERROR_CANNOT_CONNECT,
     BLE_MANUFACTURER_ID,
+    is_private_frame_ip,
 )
+from .wake_watch import async_frame_with_wifi_mac
 
 MANUAL_NETWORK = "__bloomin8_enter_wifi_network_manually__"  # Longer than a 32-byte SSID.
 CONF_DISCOVERED_DEVICE = "discovered_device"
@@ -136,6 +139,18 @@ class EinkDisplayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             "address": self._ble_address,
         }
         return await self.async_step_bluetooth_confirm()
+
+    async def async_step_dhcp(self, discovery_info: DhcpServiceInfo) -> ConfigFlowResult:
+        """Follow a configured frame to its new IP address."""
+        host = discovery_info.ip
+        entry = async_frame_with_wifi_mac(self.hass, discovery_info.macaddress)
+        if entry and host != entry.data[CONF_HOST] and is_private_frame_ip(host):
+            # Anything on the network can claim a MAC address, so ask the frame itself.
+            frame = await _read_frame_after_wake(self.hass, host)
+            if frame and frame.bt_mac_norm == entry.runtime_data.frame_id:
+                # A reload could interrupt an action that is using this wake.
+                entry.runtime_data.api_client.use_host(host)
+        return self.async_abort(reason="already_configured")
 
     async def async_step_bluetooth_confirm(
         self, user_input: dict[str, Any] | None = None

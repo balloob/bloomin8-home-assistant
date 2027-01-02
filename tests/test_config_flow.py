@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from homeassistant.components.bluetooth.match import BluetoothMatcherIndex
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.data_entry_flow import AbortFlow
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 
 from custom_components import bloomin8_eink_canvas as integration
 from custom_components.bloomin8_eink_canvas import config_flow as flow
@@ -543,13 +544,14 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
             coordinator.async_refresh.assert_awaited_once()
             hass.config_entries.async_update_entry.assert_not_called()
-            coordinator.data = INFO | {"board_model": "AB0128.5", "version": "0.3.1"}
+            coordinator.data = INFO | {"board_model": "AB0128.5", "version": "0.3.1", "wifi_mac": "3844be000001"}
             (listener,) = coordinator.async_add_listener.call_args.args
             listener()
             metadata = registry.return_value.async_get_or_create.call_args.kwargs
             self.assertEqual(metadata["sw_version"], "0.3.1")
             self.assertEqual(metadata["hw_version"], "AB0128.5")
             self.assertEqual(metadata["serial_number"], "123")
+            self.assertEqual(metadata["connections"], {("mac", "38:44:BE:00:00:01")})
         hass.config_entries.async_update_entry.assert_called_once_with(
             entry, unique_id=MAC, data={"host": HOST, "mac_address": MAC}
         )
@@ -569,13 +571,16 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
         with (
             patch.object(integration, "EinkCanvasApiClient") as api,
             patch.object(integration, "_migrate_frame_ids"),
-            patch.object(integration.dr, "async_get"),
+            patch.object(integration.dr, "async_get") as registry,
             patch.object(integration, "EinkCanvasDeviceInfoCoordinator", return_value=coordinator),
             patch.object(integration, "FrameLibrary", return_value=Mock(collection={}, async_load=AsyncMock())),
             patch("custom_components.bloomin8_eink_canvas.panel.async_show_panel"),
         ):
             await integration.async_setup_entry(hass, entry)
             await asyncio.sleep(0)
+        self.assertEqual(
+            registry.return_value.async_get_or_create.call_args.kwargs["connections"], {("bluetooth", MAC)}
+        )
         connected = api.call_args.kwargs["on_ble_connected"]
         update.assert_not_called()
         connected(MAC)
@@ -658,6 +663,28 @@ class FrameSetupTests(IsolatedAsyncioTestCase):
                 self.assertEqual((await self.flow.async_step_reconfigure({"host": HOST}))["reason"], "reconfigure_successful")
                 self.assertEqual(wait.await_count, int(attempted))
             self.assertEqual(self.flow.async_update_reload_and_abort.call_args.kwargs["data_updates"]["host"], HOST)
+
+    async def test_dhcp_follows_only_the_configured_frame_to_a_new_address(self):
+        entry = Mock(data={"host": HOST})
+        entry.runtime_data.frame_id = MAC
+        use_host = entry.runtime_data.api_client.use_host
+        for known, host, info, followed in (
+            (None, "192.168.1.10", INFO, False),
+            (entry, HOST, INFO, False),
+            (entry, "203.0.113.1", INFO, False),
+            (entry, "192.168.1.10", INFO | {"bt_mac": "aabbccddee00"}, False),
+            (entry, "192.168.1.10", INFO, True),
+        ):
+            with self.subTest(host=host, followed=followed), patch.object(
+                flow, "async_frame_with_wifi_mac", return_value=known
+            ) as find:
+                self.read.return_value = info
+                result = await self.flow.async_step_dhcp(DhcpServiceInfo(host, "espressif", "3844be000001"))
+                self.assertEqual(result["reason"], "already_configured")
+                self.assertEqual(find.call_args.args[1], "3844be000001")
+                self.assertEqual(use_host.called, followed)
+        use_host.assert_called_once_with("192.168.1.10")
+        self.wake.assert_not_called()
 
     async def test_manual_duplicate_upgrades_legacy_identity(self):
         for mac in (None, MAC):
