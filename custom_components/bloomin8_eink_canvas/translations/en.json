@@ -189,7 +189,7 @@
                 "name": "Last wake reason",
                 "state": {
                     "alarm": "Alarm",
-                    "external": "Tap, button or app",
+                    "external": "External",
                     "home_assistant": "Home Assistant",
                     "low_battery": "Low battery",
                     "playlist": "Playlist",
