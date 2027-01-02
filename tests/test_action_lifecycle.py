@@ -124,6 +124,30 @@ class ActionTests(IsolatedAsyncioTestCase):
         second.runtime_data.coordinator.async_request_refresh.assert_awaited_once()
         self.runtime.coordinator.async_request_refresh.assert_not_awaited()
 
+    async def test_filenames_mark_the_orientation_unless_requested(self):
+        for orientation, name, expected in (
+            ("landscape", "a b.png", "a_b_L.jpg"), ("portrait", "a.jpg", "a_P.jpg"),
+            ("landscape", "a_P.jpg", "a_L.jpg"), ("portrait", "a_L.jpeg", "a_P.jpg"),
+            ("landscape", "x" * 100, "x" * 73 + "_L.jpg"),
+        ):
+            self.entry.options = {"orientation": orientation}
+            self.assertEqual(integration._oriented_filename(self.entry, name), expected)
+
+        self.hass.config_entries.async_loaded_entries.return_value = [self.entry]
+        self.entry.options = {"orientation": "landscape"}
+        self.enterContext(patch.object(integration, "download_image", return_value=self.png))
+        url = "https://example.org/photo.jpg"
+        for fields, expected in (
+            ({}, "photo_L.jpg"), ({"filename": "mine.jpg"}, "mine.jpg"), ({"process": False}, "photo.jpg"),
+        ):
+            with self.subTest(fields=fields):
+                await self.invoke("upload_image_url", url=url, **fields)
+                self.assertEqual(self.runtime.library.async_upload_image.await_args.args[1], expected)
+        for process, expected in ((True, ["photo_L.jpg", "mine.jpg"]), (False, ["photo.jpg", "mine.jpg"])):
+            await self.invoke("upload_images_multi", process=process, images=[{"url": url}, {"url": url, "filename": "mine.jpg"}])
+            images = self.runtime.library.async_upload_images_multi.await_args.args[0]
+            self.assertEqual([name for name, _ in images], expected)
+
     async def test_batch_reports_partial_success_and_refusal(self):
         self.hass.config_entries.async_loaded_entries.return_value = [self.entry]
         photo = {"filename": "a.jpg", "image_data": self.encoded}
@@ -148,12 +172,12 @@ class ActionTests(IsolatedAsyncioTestCase):
         session.get.return_value.__aenter__.return_value = resp
         url = "https://example.org/photo"
         await self.invoke("upload_image_url", url=url)
-        self.assertEqual(self.runtime.library.async_upload_image.await_args.args[1], "photo.jpg")
+        self.assertEqual(self.runtime.library.async_upload_image.await_args.args[1], "photo_P.jpg")
         for data in (url, b64encode(url.encode()).decode()):
             await self.invoke("upload_image_data", image_data=data)
         media = {"media_content_id": url, "media_content_type": "image/jpeg", "metadata": {"title": "Café.jpeg"}}
         await self.invoke("upload_image_url", media=media)
-        self.assertEqual(self.runtime.library.async_upload_image.await_args.args[1], "Cafe.jpg")
+        self.assertEqual(self.runtime.library.async_upload_image.await_args.args[1], "Cafe_P.jpg")
         media["media_content_id"] = "media-source://demo/img"
         snapshot = self.enterContext(patch.object(integration.media_source, "async_get_media_image"))
         resolve = self.enterContext(patch.object(integration.media_source, "async_resolve_media"))

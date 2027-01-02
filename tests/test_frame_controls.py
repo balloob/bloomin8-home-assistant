@@ -367,7 +367,7 @@ class FrameControlTests(IsolatedAsyncioTestCase):
         self.assertEqual(photos, [("JPEG", (480, 800))] * 2)
 
     async def test_play_image_entity_uses_a_snapshot(self):
-        entry = Mock()
+        entry = Mock(options={"orientation": "landscape"})
         entry.runtime_data.follower = None
         api = entry.runtime_data.api_client = AsyncMock()
         entry.runtime_data.library = Mock(
@@ -387,6 +387,7 @@ class FrameControlTests(IsolatedAsyncioTestCase):
         snapshot.assert_awaited_once_with(player.hass, media_id)
         resolve.assert_not_awaited()
         process.assert_awaited_once_with(b"snapshot")
+        self.assertRegex(entry.runtime_data.library.async_upload_image.await_args.args[1], r"^ha_\d+_L\.jpg$")
         self.assertEqual(entry.runtime_data.library.async_upload_image.await_args.kwargs, {"show_now": True})
         api.show_image.assert_not_awaited()
 

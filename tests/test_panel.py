@@ -299,10 +299,10 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
         self.entry.options = entry.options
         self.hass.async_add_executor_job = AsyncMock(side_effect=lambda work, *args: work(*args))
         self.library.async_upload_image = AsyncMock(return_value="/gallerys/travel/test.jpg")
-        for framing, size, edge in (
-            (None, (480, 800), 0),
-            ("cover", (480, 800), 255),
-            ("original", (48, 32), 255),
+        for framing, size, edge, name in (
+            (None, (480, 800), 0, "test_P.jpg"),
+            ("cover", (480, 800), 255, "test_P.jpg"),
+            ("original", (48, 32), 255, "test.jpg"),
         ):
             with self.subTest(framing=framing):
                 image = BytesIO()
@@ -315,7 +315,7 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
                 path = await unwrap(panel.PanelImageUploadView.post)(panel.PanelImageUploadView(), request, "one")
                 self.assertEqual(path.status, 200)
                 upload = self.library.async_upload_image.await_args
-                self.assertEqual(upload.args[1:], ("test.jpg", "travel"))
+                self.assertEqual(upload.args[1:], (name, "travel"))
                 self.assertEqual(upload.kwargs, {"show_now": False})
                 with Image.open(BytesIO(upload.args[0])) as jpeg:
                     self.assertEqual(jpeg.size, size)
