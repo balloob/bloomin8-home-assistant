@@ -670,7 +670,7 @@ fieldset { margin: 0; padding: 0; border: none; min-width: 0; }
 .ripple-delete { color: var(--muted-foreground); }
 .ripple-delete:hover { color: var(--destructive); }
 .ripple-preview { padding: 0 8px 8px; }
-.ripple-preview img { display: block; width: 176px; max-width: 100%; height: auto; aspect-ratio: 176 / 249; border-radius: var(--radius); }
+.ripple-preview img { display: block; max-width: 100%; height: auto; border-radius: var(--radius); }
 .form-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin-top: 10px; }
 .name-controls { display: flex; align-items: center; gap: 8px; }
 .name-controls input { flex: 1; min-width: 0; }

@@ -60,7 +60,7 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
 
     def test_community_ripple_previews_loop(self):
         previews = Path(panel.__file__).parent / "panel" / "ripple-previews"
-        for name in panel._RIPPLE_PRESETS.values():
+        for name in panel._MODEL_RIPPLE_PRESETS["EL100UF1"].values():
             with self.subTest(name=name), Image.open(previews / f"{name}.webp") as image:
                 self.assertTrue(image.is_animated)
                 self.assertEqual(image.info["loop"], 0)
@@ -68,9 +68,9 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
     async def test_install_bundled_presets_for_the_selected_screen(self):
         self.hass.async_add_executor_job = AsyncMock(side_effect=lambda func, *args: func(*args))
         self.api.async_manage_ripples.return_value = {"items": [], "current": None}
-        for model, size in (("EL285TW2", 6635756), ("EL100UF1", 1920000)):
+        for model, size, count in (("EL285TW2", 6635756, 10), ("EL100UF1", 1920000, 12)):
             self.coordinator.data["screen_model"] = model
-            for name in panel._RIPPLE_PRESETS:
+            for name in panel._MODEL_RIPPLE_PRESETS[model]:
                 msg = panel._ws_ripples._ws_schema({
                     "id": 1, "type": f"{panel.DOMAIN}/ripples", "entry_id": "one",
                     "action": {"operation": "install", "name": name},
@@ -84,16 +84,48 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
                 self.assertEqual(len(data), size)
                 catalog = self.connection.send_result.call_args.args[1]["catalog"]
                 self.assertEqual(catalog["untested"], model == "EL100UF1")
-                self.assertEqual(catalog["author"], "Kyle Eckrich")
-                self.assertEqual(len(catalog["names"]), 10)
+                author = "Aircoookie" if name.endswith("_by_Aircoookie") else "Kyle Eckrich"
+                self.assertEqual(catalog["authors"][name], author)
+                self.assertEqual(len(catalog["names"]), count)
         with self.assertRaises(panel.vol.Invalid):
             panel._ws_ripples._ws_schema(msg | {"action": {"operation": "install", "name": "../Heart"}})
         self.api.reset_mock()
-        self.coordinator.data["screen_model"] = "EL133UF1"
-        with self.assertRaises(HomeAssistantError) as raised:
-            await unwrap(panel._ws_ripples)(self.hass, self.connection, msg)
-        self.assertEqual(raised.exception.translation_key, "ripple_preset_model")
+        for model, name in (("EL073TF1", "Heart_by_keckrich"), ("EL285TW2", "Akemi_by_Aircoookie")):
+            self.coordinator.data["screen_model"] = model
+            msg["action"]["name"] = name
+            with self.subTest(model=model), self.assertRaises(HomeAssistantError) as raised:
+                await unwrap(panel._ws_ripples)(self.hass, self.connection, msg)
+            self.assertEqual(raised.exception.translation_key, "ripple_preset_model")
         self.api.async_manage_ripples.assert_not_awaited()
+
+    async def test_13_inch_frames_report_no_ripple_support_without_a_request(self):
+        for model in ("EL133UF1", "EL133UF3", "HT133A01"):
+            self.coordinator.data["screen_model"] = model
+            with self.subTest(model=model), self.assertRaises(HomeAssistantError) as raised:
+                await unwrap(panel._ws_ripples)(
+                    self.hass, self.connection, {"id": 1, "entry_id": "one", "action": {"operation": "list"}}
+                )
+            self.assertEqual(raised.exception.translation_key, "ripples_unsupported")
+        self.api.async_manage_ripples.assert_not_awaited()
+
+    async def test_install_picks_the_ripple_for_the_orientation(self):
+        self.hass.async_add_executor_job = AsyncMock(side_effect=lambda func, *args: func(*args))
+        self.api.async_manage_ripples.return_value = {"items": [], "current": None}
+        for model, oriented in (
+            ("EL100UF1", {"Akemi", "Heart", "Home_Assistant", "Rain_Curtain"}), ("EL285TW2", set())
+        ):
+            self.coordinator.data["screen_model"] = model
+            for name, preset in panel._MODEL_RIPPLE_PRESETS[model].items():
+                installed = []
+                for orientation in ("portrait", "landscape"):
+                    self.entry.options = {"orientation": orientation}
+                    await unwrap(panel._ws_ripples)(self.hass, self.connection, {
+                        "id": 1, "entry_id": "one", "action": {"operation": "install", "name": name},
+                    })
+                    installed.append(self.api.async_manage_ripples.await_args.kwargs["data"])
+                with self.subTest(model=model, preset=preset):
+                    self.assertEqual(len(installed[0]), len(installed[1]))
+                    self.assertEqual(installed[0] != installed[1], preset in oriented)
 
     async def test_ripple_file_upload(self):
         self.hass.async_add_executor_job = AsyncMock(side_effect=lambda job, *args: job(*args))
@@ -155,6 +187,7 @@ class LibraryPanelTests(IsolatedAsyncioTestCase):
                         "idle_entity_id": "select.living_room_idle",
                         "battery_entity_id": "sensor.living_room_battery", "battery": 64,
                         "playlist_name_spaces": False,
+                        "ripples": True,
                         "image_collection": None,
                         "collection_shortcuts": [],
                         "library_synced": galleries_synced and playlists_cached,

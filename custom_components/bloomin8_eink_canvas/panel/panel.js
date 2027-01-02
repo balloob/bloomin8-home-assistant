@@ -339,6 +339,10 @@ class Bloomin8LibraryPanel extends LitElement {
     this._openSection("manage-galleries");
   }
 
+  get _hasRipples() {
+    return this._frames.find((frame) => frame.id === this._frameId)?.ripples;
+  }
+
   get _galleryNameError() {
     const name = this._newGallery?.trim();
     if (!name) return "";
@@ -1237,13 +1241,13 @@ class Bloomin8LibraryPanel extends LitElement {
                     event.currentTarget.closest("details").open = false;
                     this._openSection("battery");
                   }}>Battery optimizations…</button>
-                  <button type="button" class="button button-ghost" ?disabled=${this._busy} @click=${(event) => {
+                  <button type="button" class="button button-ghost" ?disabled=${this._busy || !this._hasRipples} @click=${(event) => {
                     event.currentTarget.closest("details").open = false;
                     this._ripples = undefined;
                     this._openSection("ripples");
                     this.updateComplete.then(() => this.renderRoot.querySelector("#ripple-title")?.focus());
                     this._changeRipple("list");
-                  }}>Manage ripple effects…</button>
+                  }}>${this._hasRipples ? "Manage ripple effects…" : "Ripple effects not supported"}</button>
                   <button type="button" class="button button-ghost" ?disabled=${this._busy} @click=${(event) => {
                     event.currentTarget.closest("details").open = false;
                     this._error = "";
@@ -1746,7 +1750,7 @@ class Bloomin8LibraryPanel extends LitElement {
             <div class="ripple-list" role="radiogroup" aria-label="Active ripple effect">
               ${options.map(({ name, builtin, removable }) => {
                 const preset = catalog && Object.hasOwn(catalog.names, name) ? catalog.names[name] : undefined;
-                const author = builtin || name === "Logo_Ripple" ? "BLOOMIN8" : preset ? catalog.author : undefined;
+                const author = builtin || name === "Logo_Ripple" ? "BLOOMIN8" : preset ? catalog.authors[name] : undefined;
                 const title = preset ? preset.replaceAll("_", " ") : name ?? "Off";
                 const key = `installed:${name}`;
                 return html`<div class="ripple-item">
@@ -1791,7 +1795,7 @@ class Bloomin8LibraryPanel extends LitElement {
                   const key = `catalog:${id}`;
                   return html`<div class="ripple-item">
                     <div class="ripple-row">
-                      <span class="ripple-caption">${label}<small>by ${catalog.author}</small></span>
+                      <span class="ripple-caption">${label}<small>by ${catalog.authors[id]}</small></span>
                       ${this._ripplePreviewButton(key, label, title)}
                       <button type="button" class="button" ?disabled=${this._busy || installed}
                         aria-label=${`${installed ? "Installed" : "Install"} ${label}`}

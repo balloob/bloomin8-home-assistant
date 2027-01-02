@@ -34,6 +34,7 @@ from .const import (
     DEFAULT_CONTAIN_COLOR,
     DEFAULT_FILL_MODE,
     DEFAULT_ORIENTATION,
+    ORIENTATION_LANDSCAPE,
     DOMAIN,
     MAX_RIPPLE_BYTES,
     RIPPLE_NAME,
@@ -73,6 +74,13 @@ _RIPPLE_PRESETS = {
         "Rain_Curtain", "Sand_Dissolve", "Spinning_Spiral", "Spiral_Vortex", "Twin_Spiral",
     )
 }
+_10_INCH_RIPPLE_PRESETS = {f"{name}_by_Aircoookie": name for name in ("Akemi", "Home_Assistant")}
+_MODEL_RIPPLE_PRESETS = {
+    "EL100UF1": _RIPPLE_PRESETS | _10_INCH_RIPPLE_PRESETS,
+    "EL285TW2": _RIPPLE_PRESETS,
+}
+# The 13.3-inch frames have no ripple endpoint.
+_MODELS_WITHOUT_RIPPLES = {"EL133UF1", "EL133UF3", "HT133A01"}
 _IMAGE_PATH = vol.All(str, _image_path)
 _GALLERY = vol.All(_NAME, _segment)
 # Keep the exact destination name so validation can also reject spaces at its ends.
@@ -193,6 +201,7 @@ def _ws_frames(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
                 ),
                 "battery": (runtime.coordinator.data or {}).get("battery"),
                 "playlist_name_spaces": supports_playlist_fixes(runtime.coordinator.data),
+                "ripples": (runtime.coordinator.data or {}).get("screen_model") not in _MODELS_WITHOUT_RIPPLES,
                 "image_collection": runtime.follower.entity_id if runtime.follower else None,
                 "collection_shortcuts": runtime.follower.shortcuts() if runtime.follower else [],
                 "library_synced": _library(runtime).synced and runtime.coordinator.playlists_cached,
@@ -506,17 +515,23 @@ async def _ws_collections(hass: HomeAssistant, connection: websocket_api.ActiveC
 
 
 def _ripple_panel_state(runtime: RuntimeData, state: dict[str, Any]) -> dict[str, Any]:
-    model = (runtime.coordinator.data or {}).get("screen_model")
-    if model not in _PRESET_EXTENSIONS:
+    model = str((runtime.coordinator.data or {}).get("screen_model"))
+    if (names := _MODEL_RIPPLE_PRESETS.get(model)) is None:
         return state
     return state | {"catalog": {
-        "names": _RIPPLE_PRESETS, "author": "Kyle Eckrich", "untested": model == "EL100UF1",
+        "names": names,
+        "authors": {name: "Kyle Eckrich" if name in _RIPPLE_PRESETS else "Aircoookie" for name in names},
+        "untested": model == "EL100UF1",
     }}
 
 
-def _read_ripple_preset(model: str, name: str) -> bytes:
+def _read_ripple_preset(model: str, name: str, landscape: bool) -> bytes:
+    preset, extension = _MODEL_RIPPLE_PRESETS[model][name], _PRESET_EXTENSIONS[model]
     with ZipFile(Path(__file__).parent / "ripples" / f"{model}.zip") as archive:
-        return archive.read(_RIPPLE_PRESETS[name] + _PRESET_EXTENSIONS[model])
+        # Only effects with a clear top and bottom have a landscape version.
+        if landscape and f"{preset}_L{extension}" in archive.namelist():
+            preset += "_L"
+        return archive.read(preset + extension)
 
 
 @websocket_api.require_admin
@@ -524,7 +539,7 @@ def _read_ripple_preset(model: str, name: str) -> bytes:
     vol.Required("type"): f"{DOMAIN}/ripples", **_ENTRY,
     vol.Required("action"): vol.Any(
         {vol.Required("operation"): "list"},
-        {vol.Required("operation"): "install", vol.Required("name"): vol.In(tuple(_RIPPLE_PRESETS))},
+        {vol.Required("operation"): "install", vol.Required("name"): vol.In((*_RIPPLE_PRESETS, *_10_INCH_RIPPLE_PRESETS))},
         {vol.Required("operation"): "activate", vol.Required("name"): vol.Any(None, _RIPPLE_NAME)},
         {vol.Required("operation"): "delete", vol.Required("name"): _RIPPLE_NAME},
     ),
@@ -533,12 +548,18 @@ def _read_ripple_preset(model: str, name: str) -> bytes:
 async def _ws_ripples(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     action = msg["action"]
     runtime = _frame(hass, msg["entry_id"])
+    model = str((runtime.coordinator.data or {}).get("screen_model"))
+    if model in _MODELS_WITHOUT_RIPPLES:
+        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="ripples_unsupported")
     if action["operation"] == "install":
-        model = (runtime.coordinator.data or {}).get("screen_model")
-        if model not in _PRESET_EXTENSIONS:
-            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="ripple_preset_model")
         name = action["name"]
-        data = await hass.async_add_executor_job(_read_ripple_preset, model, name)
+        if name not in _MODEL_RIPPLE_PRESETS.get(model, {}):
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="ripple_preset_model")
+        entry = hass.config_entries.async_get_entry(msg["entry_id"])
+        landscape = entry is not None and (
+            entry.options.get(CONF_ORIENTATION, DEFAULT_ORIENTATION) == ORIENTATION_LANDSCAPE
+        )
+        data = await hass.async_add_executor_job(_read_ripple_preset, model, name, landscape)
         result = await runtime.api_client.async_manage_ripples("upload", name, data=data)
     else:
         result = await runtime.api_client.async_manage_ripples(action["operation"], action.get("name"))

@@ -50,6 +50,9 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 - View and edit photos in a square grid. Time-of-day playlists show photos in chronological order. A photo moves to its new time when you finish editing the field. Remove a photo from its playlist in the preview, or delete the playlist from its menu.
 
 ### Ripple effects
+- The Library menu shows that ripple effects are not supported on 13.3-inch frames.
+- Install the Akemi and Home Assistant logo effects by Aircoookie on 10-inch frames.
+- Community effects appear the right way up on 10-inch frames. Effects with a clear top and bottom follow **Display Orientation** when you install them. To update an effect that is already on the frame, or after changing the orientation, delete it and install it again.
 - Preview individual community effects on the full-screen ripple page. Both supported screen sizes share the locally stored animations.
 - Install community presets by Kyle Eckrich on the 28.5-inch and 10-inch frames. The Library marks the 10-inch set as untested and links to the feedback issue.
 - Manage the frame’s refresh effects from the Library menu. Upload a raw or gzip-compressed effect, choose the active effect, or turn effects off.
