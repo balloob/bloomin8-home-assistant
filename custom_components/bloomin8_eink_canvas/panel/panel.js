@@ -1759,7 +1759,7 @@ class Bloomin8LibraryPanel extends LitElement {
                       <input type="radio" name="ripple" .checked=${this._rippleChoice === name} ?disabled=${this._busy}
                         @change=${() => { this._rippleChoice = name; }}>
                       <span class="ripple-caption">${title}
-                        ${author ? html`<small>by ${author}${preset && catalog.untested ? " · Untested" : ""}</small>` : nothing}
+                        ${author ? html`<small>by ${author}</small>` : nothing}
                       </span>
                     </label>
                     ${name ? this._ripplePreviewButton(key, title, preset) : nothing}
@@ -1786,8 +1786,6 @@ class Bloomin8LibraryPanel extends LitElement {
                 @click=${() => this.renderRoot.getElementById("ripple-file").click()}><span aria-hidden="true">＋</span>Add from file</button>
             </div>
             ${catalog ? html`
-              ${catalog.untested ? html`<p>Untested on the 10″ Canvas.
-                <a href="https://github.com/balloob/bloomin8-home-assistant/issues/4" target="_blank" rel="noopener noreferrer">Report your results ↗</a></p>` : nothing}
               <div class="ripple-list">
                 ${Object.entries(catalog.names).map(([id, title]) => {
                   const installed = options.some(({ name }) => name === id);
