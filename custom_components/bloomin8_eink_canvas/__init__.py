@@ -280,7 +280,7 @@ def _migrate_frame_ids(hass: HomeAssistant, entry: EinkCanvasConfigEntry, mac: s
         if entities.async_get_entity_id(entity.domain, DOMAIN, new_id) is None:
             entities.async_update_entity(entity.entity_id, new_unique_id=new_id)
 
-    if device is not None and devices.async_get_device(identifiers={identifier}) is None:
+    if device is not None:
         devices.async_update_device(
             device.id, new_identifiers=(device.identifiers - {old_identifier}) | {identifier}
         )

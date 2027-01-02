@@ -25,7 +25,6 @@ class RegistryIdentityTests(TestCase):
         ):
             devices = dr_get.return_value
             entities = er_get.return_value
-            devices.async_get_device.return_value = None
             entities.async_get_entity_id.return_value = None
             devices.async_update_device.side_effect = (
                 lambda _, *, new_identifiers: setattr(device, "identifiers", new_identifiers)
