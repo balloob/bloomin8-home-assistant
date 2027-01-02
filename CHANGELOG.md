@@ -7,13 +7,14 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 
 ## [Unreleased]
 
+- Choose **Select** above the Library photos to delete several photos at once. If the frame does not delete a photo, it stays selected.
 - Home Assistant notices when a frame joins Wi-Fi, including wakes it did not start. It restarts the local playlist timer and reads the frame 15 seconds later. An unexpected wake no longer leaves the active photo estimated until the next manual contact. This needs Home Assistant on the same network as the frame. Scheduled checks continue to work without it.
 - The device page lists the frame’s Bluetooth and Wi-Fi addresses, so Home Assistant can match the frame with the same device in other integrations. When the frame gets a new IP address, Home Assistant confirms its identity and saves the address.
 - The new **Last wake reason** sensor shows what woke the frame, based on the frame’s own log. Diagnostics include the reason for each check.
 - Home Assistant checks for late Wi-Fi connections for up to 90 seconds after a scheduled playlist change. It waits 15 seconds after connecting because the frame can still report the previous photo. These checks do not wake the frame.
 - **Manage folders** shows the photo count and up to five cached previews. Review them again before confirming deletion.
 - Open Image Collection setup and the media browser without reloading Home Assistant. Back returns to the Library.
-- Delete one photo at a time from its preview menu. Desktop previews place controls on each side of the photo to give it more height.
+- Delete a photo from its preview menu. Desktop previews place controls on each side of the photo to give it more height.
 - Add a photo to an existing or new playlist during upload. The Library saves each upload in the default folder.
 - Open **⋯ → Manage folders** to create, rename, or delete folders. The Library shows a folder filter only when the frame has multiple folders.
 - Battery optimizations show a green check or red cross alongside each result. The active playlist appears as **Current playlist**.

@@ -105,6 +105,7 @@ class Bloomin8LibraryPanel extends LitElement {
     _managedGallery: { state: true },
     _newGallery: { state: true },
     _libraryImages: { state: true },
+    _photoSelection: { state: true },
     _previewImage: { state: true },
     _playlistChoices: { state: true },
     _playlistTarget: { state: true },
@@ -254,6 +255,7 @@ class Bloomin8LibraryPanel extends LitElement {
     this._galleries = [];
     this._playlists = [];
     this._libraryImages = [];
+    this._photoSelection = undefined;
     this._playlist = undefined;
     this._gallery = undefined;
     this._managedGallery = undefined;
@@ -930,6 +932,36 @@ class Bloomin8LibraryPanel extends LitElement {
     });
   }
 
+  _deleteSelectedPhotos(event) {
+    const paths = this._selectedPhotos.map(({ path }) => path);
+    const count = paths.length === 1 ? "1 photo" : `${paths.length} photos`;
+    if (this._busy || !paths.length
+      || !window.confirm(`Delete ${count} from the canvas? This affects every playlist that uses them.`)) return;
+    this._run(async () => {
+      const { deleted, failed } = await this._update("delete_images", { paths });
+      const removed = new Set(deleted);
+      this._libraryImages = this._libraryImages.filter(({ path }) => !removed.has(path));
+      if (failed.length) {
+        // Keep the remaining photos selected for another try.
+        this._photoSelection = new Set(failed);
+        throw new Error(`Deleted ${deleted.length} of ${paths.length} photos. The rest are still selected.`);
+      }
+      this._photoSelection = undefined;
+      this._notice = deleted.length === 1 ? "1 photo deleted." : `${deleted.length} photos deleted.`;
+    }, event.currentTarget);
+  }
+
+  get _selectedPhotos() {
+    return this._filteredPhotos().filter(({ path }) => path && this._photoSelection?.has(path));
+  }
+
+  _selectPhoto(path, checked) {
+    const selection = new Set(this._photoSelection);
+    if (checked) selection.add(path);
+    else selection.delete(path);
+    this._photoSelection = selection;
+  }
+
   get _photoBusy() {
     return this._busy || this._sendingPhoto || this._deletingPreview;
   }
@@ -1574,6 +1606,10 @@ class Bloomin8LibraryPanel extends LitElement {
     const photos = this._filteredPhotos();
     const shortcuts = this._playlistEntries();
     const viewAll = () => this._openSection("playlists");
+    const selectable = photos.filter(({ path }) => path);
+    const selecting = Boolean(this._photoSelection && selectable.length);
+    const selected = selecting ? this._selectedPhotos : [];
+    const allSelected = selected.length === selectable.length;
     return html`
       ${this._canShortenIdle || this._shortPlaylists.length ? html`
         <div class="battery-banner">
@@ -1608,19 +1644,32 @@ class Bloomin8LibraryPanel extends LitElement {
         </div>
         <div class="library-photos">
           <div class="library-section-header">
-            <h3>Photos</h3>
-            ${this._galleries.length > 1 ? html`
-              <div class="gallery-filter">
-                <select aria-label="Folder filter" ?disabled=${this._busy}
-                  @change=${(event) => { this._gallery = event.target.value || undefined; }}>
-                  <option value="" .selected=${!this._gallery}>All folders</option>
-                  ${this._galleries.map(({ name, label = name }) => html`
-                    <option value=${name} .selected=${name === this._gallery}>${label}</option>`)}
-                </select>
-                <span class="dropdown-chevron" aria-hidden="true"></span>
-              </div>` : nothing}
+            <h3>${selecting ? `${selected.length} selected` : "Photos"}</h3>
+            <div class="actions">
+              ${selecting ? html`
+                <button type="button" class="button" ?disabled=${this._busy}
+                  @click=${() => { this._error = ""; this._photoSelection = undefined; }}>Cancel</button>
+                <button type="button" class="button" ?disabled=${this._busy} @click=${() => {
+                  this._photoSelection = new Set(allSelected ? [] : selectable.map(({ path }) => path));
+                }}>${allSelected ? "Select none" : "Select all"}</button>
+                <button type="button" class="button button-destructive" ?disabled=${this._busy || !selected.length}
+                  @click=${this._deleteSelectedPhotos}>Delete</button>` : html`
+                ${this._galleries.length > 1 ? html`
+                  <div class="gallery-filter">
+                    <select aria-label="Folder filter" ?disabled=${this._busy}
+                      @change=${(event) => { this._gallery = event.target.value || undefined; }}>
+                      <option value="" .selected=${!this._gallery}>All folders</option>
+                      ${this._galleries.map(({ name, label = name }) => html`
+                        <option value=${name} .selected=${name === this._gallery}>${label}</option>`)}
+                    </select>
+                    <span class="dropdown-chevron" aria-hidden="true"></span>
+                  </div>` : nothing}
+                ${selectable.length ? html`
+                  <button type="button" class="button" ?disabled=${this._busy}
+                    @click=${() => { this._photoSelection = new Set(); }}>Select</button>` : nothing}`}
+            </div>
           </div>
-          ${this._busy && !this._libraryImages.length ? nothing : this._renderImages(photos, "gallery")}
+          ${this._busy && !this._libraryImages.length ? nothing : this._renderImages(photos, selecting ? "select" : "gallery")}
         </div>
       </div>`;
   }
@@ -2268,7 +2317,7 @@ class Bloomin8LibraryPanel extends LitElement {
           const current = image.path && image.path === this._currentPhoto;
           const status = this._estimatedPhoto ? "Active photo" : "Now showing";
           return html`
-            <article class="image">
+            <article class=${mode === "select" && this._photoSelection.has(image.path) ? "image selected" : "image"}>
               ${current ? this._photoStatus(status) : nothing}
               ${picked ? html`
                 <label class="thumbnail selectable photo-choice">
@@ -2277,6 +2326,12 @@ class Bloomin8LibraryPanel extends LitElement {
                     .checked=${picked.has(image.path) || this._pickerChanges.has(image.path)}
                     ?disabled=${this._busy || picked.has(image.path)}
                     @change=${(e) => this._pickPhoto(image, e.target.checked)}>
+                </label>` : mode === "select" && image.path ? html`
+                <label class="thumbnail selectable photo-choice">
+                  ${this._thumbnail(image)}
+                  <input type="checkbox" aria-label=${`Select photo ${index + 1}`}
+                    .checked=${this._photoSelection.has(image.path)} ?disabled=${this._busy}
+                    @change=${(event) => this._selectPhoto(image.path, event.target.checked)}>
                 </label>` : image.path ? html`
                 <button type="button" class="button button-media thumbnail photo-preview-trigger" aria-label=${`Preview photo ${index + 1}`}
                   title=${current ? status : nothing} aria-description=${current ? status : nothing}
