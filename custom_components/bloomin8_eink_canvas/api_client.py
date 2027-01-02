@@ -1531,7 +1531,8 @@ class EinkCanvasApiClient:
         try:
             if wake:
                 await self.async_ensure_awake()
-            async with asyncio.timeout(10):
+            # The frame takes longer for each further page of a large folder.
+            async with asyncio.timeout(60):
                 async with self._session.get(
                     f"http://{self._host}/gallery", allow_redirects=False, auto_decompress=False, params=params
                 ) as response:

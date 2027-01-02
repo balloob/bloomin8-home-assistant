@@ -7,6 +7,7 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 
 ## [Unreleased]
 
+- Folders with several hundred photos no longer time out when Home Assistant reads them. Library refreshes work again on these frames, and deleting a photo that is already gone from the frame removes it from the Library.
 - Home Assistant notices when a frame joins Wi-Fi, including wakes it did not start. It restarts the local playlist timer and reads the frame 15 seconds later. An unexpected wake no longer leaves the active photo estimated until the next manual contact. This needs Home Assistant on the same network as the frame. Scheduled checks continue to work without it.
 - The device page lists the frame’s Bluetooth and Wi-Fi addresses, so Home Assistant can match the frame with the same device in other integrations. When the frame gets a new IP address, Home Assistant confirms its identity and saves the address.
 - The new **Last wake reason** sensor shows what woke the frame, based on the frame’s own log. Diagnostics include the reason for each check.
