@@ -175,6 +175,8 @@ class Bloomin8LibraryPanel extends LitElement {
     } catch {}
     this._navigationPath = this._navigationWindow.location.pathname;
     this._navigationWindow.addEventListener("popstate", this._onPopState);
+    window.addEventListener("pointerdown", this._closeMenusOutside);
+    window.addEventListener("blur", this._closeMenusOutside);
     this._initialize();
   }
 
@@ -182,6 +184,8 @@ class Bloomin8LibraryPanel extends LitElement {
     this._observer?.disconnect();
     this._closeRipplePreview();
     this._navigationWindow.removeEventListener("popstate", this._onPopState);
+    window.removeEventListener("pointerdown", this._closeMenusOutside);
+    window.removeEventListener("blur", this._closeMenusOutside);
     clearTimeout(this._noticeTimeout);
     this._notice = "";
     this._sortable?.destroy();
@@ -1054,8 +1058,18 @@ class Bloomin8LibraryPanel extends LitElement {
 
   _closeMenuOnBlur(event) {
     const menu = event.currentTarget;
-    if (!menu.contains(event.relatedTarget)) menu.open = false;
+    const target = event.relatedTarget;
+    // Safari does not focus a clicked button. Focus moves to the dialog around the menu, or to nothing.
+    // Closing here would remove the menu item before its click. _closeMenusOutside handles pointer input.
+    if (target && !target.contains(menu) && !menu.contains(target)) menu.open = false;
   }
+
+  _closeMenusOutside = (event) => {
+    const path = event.composedPath();
+    for (const menu of this.renderRoot.querySelectorAll("details.overflow[open]")) {
+      if (!path.includes(menu)) menu.open = false;
+    }
+  };
 
   _closeMenuOnEscape(event) {
     const menu = event.currentTarget;
