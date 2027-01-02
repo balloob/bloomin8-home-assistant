@@ -308,6 +308,17 @@ class CollectionTests(IsolatedAsyncioTestCase):
             await self.follower._trim(0)
         self.assertEqual(len(self.follower.cache), 1)
 
+    async def test_saved_copy_keeps_the_orientation_of_the_cached_file(self):
+        self.entry.options = {"orientation": "landscape"}
+        await self.follower.browse(ENTITY)
+        await self.follower.follow(ENTITY)
+        self.assertTrue(self.api.upload_image.await_args.args[1].endswith("_L.jpg"))
+        self.api.get_image_bytes.return_value = self.jpeg
+        self.entry.options = {"orientation": "portrait"}
+        self.assertTrue((await self.follower.save(ENTITY, FIRST, "default")).endswith("_L.jpg"))
+        with patch.object(self.follower, "_read", return_value=self.jpeg):
+            self.assertTrue((await self.follower.save(ENTITY, SECOND, "default")).endswith("_P.jpg"))
+
     async def test_save_without_displaying(self):
         await self.follower.browse(ENTITY)
         self.api.upload_image.side_effect = None

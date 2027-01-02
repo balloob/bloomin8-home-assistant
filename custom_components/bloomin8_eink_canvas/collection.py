@@ -20,7 +20,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 
-from . import EinkCanvasConfigEntry, _get_screen_resolution, _to_jpeg_bytes
+from . import EinkCanvasConfigEntry, _get_screen_resolution, _oriented_filename, _to_jpeg_bytes
 from .const import DOMAIN
 from .library import COLLECTION_GALLERY, FrameLibrary
 from .media_input import open_image, read_resolved_image
@@ -246,7 +246,7 @@ class CollectionFollower:
                 if not await self.library.async_create_gallery(COLLECTION_GALLERY):
                     raise HomeAssistantError(translation_domain=DOMAIN, translation_key="upload_image")
             await self._trim(CACHE_LIMIT - 1)
-            filename = f"ic_{uuid4().hex}.jpg"
+            filename = _oriented_filename(self.entry, f"ic_{uuid4().hex}.jpg")
             path = await self.library.async_upload_image(jpeg, filename, COLLECTION_GALLERY, show_now=True)
             if path != f"/gallerys/{COLLECTION_GALLERY}/{filename}":
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="upload_image")
@@ -312,7 +312,11 @@ class CollectionFollower:
             cached = self._existing(item)
             raw = await self.runtime.api_client.get_image_bytes(cached, wake=True) if cached else None
             jpeg = raw or await self._jpeg(await self._read(entity_id, item))
-            path = await self.library.async_upload_image(jpeg, f"photo_{uuid4().hex}.jpg", gallery, show_now=False)
+            filename = _oriented_filename(self.entry, f"photo_{uuid4().hex}.jpg")
+            if raw and cached and cached.endswith(("_L.jpg", "_P.jpg")):
+                # The orientation option can have changed since the frame cached this copy.
+                filename = filename[:-6] + cached[-6:]
+            path = await self.library.async_upload_image(jpeg, filename, gallery, show_now=False)
             if not path:
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="upload_image")
             if not _live(item):

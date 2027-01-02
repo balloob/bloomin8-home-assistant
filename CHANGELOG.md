@@ -7,6 +7,7 @@ This project adheres to **[Semantic Versioning](https://semver.org/)**.
 
 ## [Unreleased]
 
+- Landscape photos uploaded from Home Assistant appear upright in the BLOOMIN8 app. Home Assistant ends the filename in `_L` for landscape or `_P` for portrait, as the app does, based on **Display Orientation**. Upload actions keep a `filename` that you set, and **Keep framing of already-edited photo** keeps the original name.
 - Home Assistant checks for late Wi-Fi connections for up to 90 seconds after a scheduled playlist change. It waits 15 seconds after connecting because the frame can still report the previous photo. These checks do not wake the frame.
 - **Manage folders** shows the photo count and up to five cached previews. Review them again before confirming deletion.
 - Open Image Collection setup and the media browser without reloading Home Assistant. Back returns to the Library.

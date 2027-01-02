@@ -458,6 +458,15 @@ def _sanitize_filename(name: str) -> str:
     return normalized
 
 
+def _oriented_filename(entry: EinkCanvasConfigEntry, name: str) -> str:
+    """Name a photo fitted to the canvas like the BLOOMIN8 app, which reads its orientation from _L or _P."""
+    landscape = entry.options.get(CONF_ORIENTATION, DEFAULT_ORIENTATION) == ORIENTATION_LANDSCAPE
+    stem = _sanitize_filename(name).rsplit(".", 1)[0]
+    if stem.endswith(("_L", "_P")):
+        stem = stem[:-2]
+    return f"{stem[:73]}{'_L' if landscape else '_P'}.jpg"
+
+
 def _looks_like_url(text: str) -> bool:
     """Check if text looks like a URL."""
     t = (text or "").strip()
@@ -726,8 +735,11 @@ def _register_services(hass: HomeAssistant) -> None:
             if call.data["show_now"]:
                 await async_stop_following(entry.runtime_data)
             library = entry.runtime_data.library
+            # Keep a requested filename so later actions can refer to it.
+            generated = call.data["process"] and not call.data.get("filename")
+            safe_filename = _oriented_filename(entry, filename) if generated else _sanitize_filename(filename)
             if library is None or not await library.async_upload_image(
-                jpeg, _sanitize_filename(filename), gallery=call.data["gallery"], show_now=call.data["show_now"],
+                jpeg, safe_filename, gallery=call.data["gallery"], show_now=call.data["show_now"],
             ):
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="upload_image")
             await entry.runtime_data.coordinator.async_request_refresh()
@@ -799,6 +811,7 @@ def _register_services(hass: HomeAssistant) -> None:
                     item_url = item.get("url")
                     image_data_b64 = item.get("image_data")
 
+                    generated = process and not item_filename
                     if not item_filename:
                         if item_url:
                             item_filename = _derive_filename_from_url(str(item_url))
@@ -808,6 +821,8 @@ def _register_services(hass: HomeAssistant) -> None:
                     safe_item_filename = _sanitize_filename(str(item_filename))
                     if safe_item_filename != item_filename:
                         _LOGGER.debug("Normalized batch upload filename")
+                    if generated:
+                        safe_item_filename = _oriented_filename(entry, safe_item_filename)
 
                     if item_url:
                         raw = await download_image(hass, str(item_url))

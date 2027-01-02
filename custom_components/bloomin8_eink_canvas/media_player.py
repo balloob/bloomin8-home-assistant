@@ -28,7 +28,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .coordinator import EinkCanvasDeviceInfoCoordinator
 from . import EinkCanvasConfigEntry, async_stop_following
-from . import _convert_to_rgb, _encode_upload_jpeg, _portrait_resolution, _process_with_orientation
+from . import _convert_to_rgb, _encode_upload_jpeg, _oriented_filename, _portrait_resolution, _process_with_orientation
 from .library import COLLECTION_GALLERY, PREVIEW_MEDIA_TYPE
 from .media_input import download_image, open_image, read_local_image, read_resolved_image
 
@@ -319,7 +319,7 @@ class EinkDisplayMediaPlayer(CoordinatorEntity[EinkCanvasDeviceInfoCoordinator],
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="read_image") from None
 
             # Generate filename and upload
-            filename = f"ha_{int(time.time() * 1000)}.jpg"
+            filename = _oriented_filename(self._config_entry, f"ha_{int(time.time() * 1000)}.jpg")
             gallery = "default"
             if runtime_data.library is None:
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="library_unavailable")

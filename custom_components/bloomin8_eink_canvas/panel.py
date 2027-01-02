@@ -24,7 +24,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util.hass_dict import HassKey
 
-from . import EinkCanvasConfigEntry, RuntimeData, async_stop_following, _sanitize_filename, _portrait_resolution, _to_jpeg_bytes
+from . import EinkCanvasConfigEntry, RuntimeData, async_stop_following, _oriented_filename, _sanitize_filename, _portrait_resolution, _to_jpeg_bytes
 from .playlist_timing import MAX_FRAME_TIME
 from .media_input import MAX_IMAGE_BYTES
 from .const import (
@@ -671,8 +671,10 @@ class PanelImageUploadView(HomeAssistantView):
                 text=f"Home Assistant could not process this image ({len(raw):,} bytes). Try a copy saved as JPEG or PNG."
             ) from err
         library = _library(runtime)
+        # The orientation of an already-edited photo is unknown.
+        filename = _sanitize_filename(image.filename) if framing == "original" else _oriented_filename(entry, image.filename)
         try:
-            path = await library.async_upload_image(jpeg, _sanitize_filename(image.filename), gallery, show_now=False)
+            path = await library.async_upload_image(jpeg, filename, gallery, show_now=False)
         except HomeAssistantError as err:
             raise web.HTTPBadGateway(text=str(err)) from err
         if not path:

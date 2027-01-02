@@ -105,6 +105,8 @@ When supplying a file path or URL directly, [configure the Home Assistant allowl
 | Upload dithered image data | Supply a `filename` and base64 `dithered_image_data` prepared for the target frame. |
 | Delete image | Supply the `filename` and optionally the `gallery`. |
 
+The BLOOMIN8 app reads the orientation of a photo from the end of its filename: `_L` for landscape or `_P` for portrait. Home Assistant adds this to the names it chooses when it fits a photo to the screen. If you set `filename` yourself, include the ending, such as `family_L.jpg`.
+
 If a photo upload is interrupted, use **Refresh library** before uploading it again. The frame can save an image before Home Assistant receives its filename.
 
 ## Photos and folders
